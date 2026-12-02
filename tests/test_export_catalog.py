@@ -3,6 +3,10 @@
 import numpy as np
 import pandas as pd
 from astropy.io.votable import parse_single_table
+from astropy.table import Table
+
+import src.xmatch_catalogs as xmatch_catalogs
+from src.xmatch_catalogs import enhance_catalog
 
 from src.utils import (
     build_export_columns,
@@ -131,6 +135,115 @@ def test_save_catalog_files_csv_and_vot(tmp_path):
     assert list(vot.colnames) == expected
     assert vot["astrocolibri_name"][0] == "AT2024xyz"
     assert int(vot["id"][0]) == 5
+
+
+def test_exported_columns_do_not_depend_on_annotation_services(tmp_path, monkeypatch):
+    """One image run twice, once with SkyBoT down, must export the same columns."""
+    photometry = pd.DataFrame(
+        {
+            "ra": [150.0, 150.01],
+            "dec": [2.0, 2.01],
+            "x_center": [10.0, 20.0],
+            "y_center": [11.0, 21.0],
+            "snr_1_1": [50.0, 45.0],
+            "quality_flag_1_1": ["good", "good"],
+            "aperture_mag_1_1": [15.0, 15.2],
+            "psf_mag": [15.1, 15.3],
+            "psf_mag_err": [0.01, 0.02],
+            "aperture_mag_err_1_1": [0.02, 0.03],
+            "psf_minus_aperture_mag_1_1": [0.1, 0.1],
+        }
+    )
+    header = {
+        "CRVAL1": 150.0,
+        "CRVAL2": 2.0,
+        "NAXIS1": 100,
+        "NAXIS2": 100,
+        "DATE-OBS": "2025-06-17T23:44:07",
+    }
+
+    class DeadSimbad:
+        def add_votable_fields(self, *_fields):
+            pass
+
+        def query_region(self, *_args, **_kwargs):
+            raise RuntimeError("SIMBAD unreachable")
+
+    def _unreachable(*_args, **_kwargs):
+        raise RuntimeError("service unreachable")
+
+    monkeypatch.setattr(
+        xmatch_catalogs, "_create_simbad_client", lambda _server: DeadSimbad()
+    )
+    monkeypatch.setattr(type(xmatch_catalogs.Vizier), "query_region", _unreachable)
+    monkeypatch.setattr(
+        type(xmatch_catalogs.Vizier), "query_constraints", _unreachable
+    )
+    # The TNS catalogue is unavailable in both runs: its columns must still be
+    # exported, empty in the run without a match.
+    monkeypatch.setattr(
+        xmatch_catalogs,
+        "cross_match_tns",
+        lambda table, *_args, **_kwargs: (table, []),
+    )
+    monkeypatch.setattr("src.xmatch_catalogs.requests.post", _unreachable)
+    monkeypatch.setattr("src.xmatch_catalogs.requests.get", _unreachable)
+
+    with_skybot_down, _messages = enhance_catalog(
+        None, photometry.copy(), None, header, pixel_scale_arcsec=1.0
+    )
+
+    skybot_result = Table(
+        {
+            "RA": [150.0],
+            "DEC": [2.0],
+            "Name": ["Asteroid"],
+            "Type": ["Asteroid"],
+            "V": [18.0],
+            "epoch": [2460000.0],
+        }
+    )
+
+    class Response:
+        status_code = 200
+        text = "<VOTABLE/>"
+
+    monkeypatch.setattr(
+        "src.xmatch_catalogs.requests.get",
+        lambda _url, **_kwargs: Response(),
+    )
+    monkeypatch.setattr(
+        "src.xmatch_catalogs.Skybot._parse_result",
+        lambda _response: skybot_result,
+    )
+
+    with_skybot_answering, _messages = enhance_catalog(
+        None, photometry.copy(), None, header, pixel_scale_arcsec=1.0
+    )
+    assert with_skybot_answering["skybot_NAME"].notna().any()
+    assert with_skybot_down["skybot_NAME"].isna().all()
+
+    exported = {}
+    for name, table in (
+        ("down", with_skybot_down),
+        ("answering", with_skybot_answering),
+    ):
+        folder = tmp_path / name
+        folder.mkdir()
+        _ok, errors = save_catalog_files(table, name, str(folder))
+        assert not errors, errors
+        exported[name] = {
+            "csv": list(pd.read_csv(folder / f"{name}.csv").columns),
+            "vot": list(
+                parse_single_table(str(folder / f"{name}.vot")).to_table().colnames
+            ),
+        }
+
+    assert exported["down"]["csv"] == exported["answering"]["csv"]
+    assert exported["down"]["vot"] == exported["answering"]["vot"]
+    assert "catalog_matches" in exported["down"]["csv"]
+    assert "skybot_NAME" in exported["down"]["csv"]
+    assert "tns_name" in exported["down"]["csv"]
 
 
 def test_build_transient_table_matches_catalog_rows():

@@ -6,14 +6,14 @@
   <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Installation Guide &mdash; RAPAS Photometry Pipeline (RPP) v1.9.6 Documentation</title>
+  <title>Installation Guide &mdash; RAPAS Photometry Pipeline (RPP) v2.0.0 Documentation</title>
       <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
       <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=9edc463e" />
 
   
       <script src="_static/jquery.js?v=5d32c60e"></script>
       <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
-      <script src="_static/documentation_options.js?v=ab3a37ff"></script>
+      <script src="_static/documentation_options.js?v=51b770b3"></script>
       <script src="_static/doctools.js?v=fd6eb6e6"></script>
       <script src="_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script src="_static/js/theme.js"></script>
@@ -54,11 +54,13 @@
 <li class="toctree-l2"><a class="reference internal" href="#backend-dependencies">Backend Dependencies</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#running-the-tests">Running the Tests</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#environment-variables">Environment Variables</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#batch-analysis-optional">Batch Analysis (optional)</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#verification">Verification</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#support">Support</a></li>
 </ul>
 </li>
 <li class="toctree-l1"><a class="reference internal" href="usage.html">Usage Guide</a></li>
+<li class="toctree-l1"><a class="reference internal" href="batch_analysis.html">Batch Analysis</a></li>
 <li class="toctree-l1"><a class="reference internal" href="user_guide.html">User Guide</a></li>
 <li class="toctree-l1"><a class="reference internal" href="TUTORIAL.html">Step-by-Step Photometry Tutorial</a></li>
 <li class="toctree-l1"><a class="reference internal" href="TUTORIAL_FR.html">Tutoriel pas à pas – Pipeline de Photométrie RAPAS</a></li>
@@ -197,6 +199,21 @@ deployment and is refreshed once the file is older than 24 hours.
 the catalogue is fetched; it identifies the deployment to the TNS and defaults
 to <code class="docutils literal notranslate"><span class="pre">RPP</span> <span class="pre">pipeline</span></code>. Neither variable needs an API key: the catalogue is public,
 and TNS credentials are only used by the Search API fallback.</p>
+</section>
+<section id="batch-analysis-optional">
+<h2>Batch Analysis (optional)<a class="headerlink" href="#batch-analysis-optional" title="Link to this heading"></a></h2>
+<p>Queued batch analysis runs outside Streamlit, in <code class="docutils literal notranslate"><span class="pre">scripts/run_worker.py</span></code>. It
+needs the FastAPI backend plus one worker per database, all pointing at the same
+<code class="docutils literal notranslate"><span class="pre">RPP_DB_PATH</span></code>, <code class="docutils literal notranslate"><span class="pre">RPP_FITS_ROOT</span></code> and <code class="docutils literal notranslate"><span class="pre">RPP_RESULTS_ROOT</span></code>:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>scripts/migrate_batch_jobs.py<span class="w"> </span>--db-path<span class="w"> </span>users.db<span class="w">   </span><span class="c1"># pre-batch databases only</span>
+python<span class="w"> </span>scripts/run_worker.py<span class="w"> </span>--once<span class="w">                       </span><span class="c1"># one job, then exit</span>
+python<span class="w"> </span>scripts/run_worker.py<span class="w">                              </span><span class="c1"># supervised loop</span>
+</pre></div>
+</div>
+<p>The completion email reuses the <code class="docutils literal notranslate"><span class="pre">SMTP_*</span></code> variables above; without them the
+batch page disables the checkbox and the jobs still run. <code class="docutils literal notranslate"><span class="pre">deploy/README.md</span></code>
+carries the systemd units and the Windows (NSSM) equivalent, and
+<a class="reference internal" href="batch_analysis.html"><span class="doc">Batch Analysis</span></a> documents the page, the queue limits and recovery.</p>
 </section>
 <section id="verification">
 <h2>Verification<a class="headerlink" href="#verification" title="Link to this heading"></a></h2>

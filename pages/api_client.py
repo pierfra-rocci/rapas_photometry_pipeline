@@ -12,6 +12,7 @@ from requests.auth import HTTPBasicAuth  # type: ignore[import]
 DEFAULT_API_URL = os.getenv("RPP_API_URL", "http://localhost:8000")
 DEFAULT_LEGACY_URL = os.getenv("RPP_LEGACY_URL", "http://localhost:5000")
 _REQUEST_TIMEOUT = 15
+_UPLOAD_TIMEOUT = 300
 
 
 def can_view_pipeline_logs(user_id: object) -> bool:
@@ -165,6 +166,137 @@ class ApiClient:
             auth=HTTPBasicAuth(username, password),
         )
         return self._extract_message(response)
+
+    # ------------------------------------------------------------------
+    # Batch queue endpoints
+    # ------------------------------------------------------------------
+    def upload_fits(
+        self,
+        username: str,
+        password: str,
+        filename: str,
+        content: bytes,
+    ) -> Dict[str, Any]:
+        """Upload one FITS image and return the stored record.
+
+        The route is idempotent: identical bytes answer ``200`` with
+        ``duplicate: true`` and the existing id, so a retried batch just reuses
+        the record.
+        """
+        try:
+            response = requests.post(
+                f"{self.base_url}/api/upload/fits",
+                files={"file": (filename, content, "application/fits")},
+                auth=HTTPBasicAuth(username, password),
+                timeout=_UPLOAD_TIMEOUT,
+            )
+        except requests.RequestException as exc:  # pragma: no cover
+            raise ApiError(status_code=0, message=str(exc)) from exc
+        self._raise_for_status(response)
+        data = response.json()
+        return data if isinstance(data, dict) else {}
+
+    def submit_batch(
+        self,
+        username: str,
+        password: str,
+        fits_ids: list[int],
+        parameters: Dict[str, Any],
+        label: Optional[str] = None,
+        notify: bool = True,
+    ) -> Dict[str, Any]:
+        """Queue one analysis job per FITS id."""
+        payload = {
+            "fits_ids": fits_ids,
+            "parameters": parameters,
+            "label": label,
+            "notify": notify,
+        }
+        response = self._post(
+            "/api/batches",
+            json=payload,
+            auth=HTTPBasicAuth(username, password),
+        )
+        data = response.json()
+        return data if isinstance(data, dict) else {}
+
+    def list_batches(self, username: str, password: str) -> list[Dict[str, Any]]:
+        """Return the caller's batches, newest first."""
+        response = self._get(
+            "/api/batches", auth=HTTPBasicAuth(username, password)
+        )
+        data = response.json()
+        batches = data.get("batches") if isinstance(data, dict) else None
+        return batches if isinstance(batches, list) else []
+
+    def get_batch(
+        self, username: str, password: str, batch_id: int
+    ) -> Dict[str, Any]:
+        """Return one batch with its per-image rows."""
+        response = self._get(
+            f"/api/batches/{batch_id}", auth=HTTPBasicAuth(username, password)
+        )
+        data = response.json()
+        return data if isinstance(data, dict) else {}
+
+    def cancel_batch(
+        self, username: str, password: str, batch_id: int
+    ) -> Dict[str, Any]:
+        """Cancel every image of a batch that has not started yet."""
+        response = self._post(
+            f"/api/batches/{batch_id}/cancel",
+            json=None,
+            auth=HTTPBasicAuth(username, password),
+        )
+        data = response.json()
+        return data if isinstance(data, dict) else {}
+
+    def cancel_job(
+        self, username: str, password: str, job_id: int
+    ) -> Dict[str, Any]:
+        """Cancel one image that is still waiting in the queue."""
+        response = self._post(
+            f"/api/jobs/{job_id}/cancel",
+            json=None,
+            auth=HTTPBasicAuth(username, password),
+        )
+        data = response.json()
+        return data if isinstance(data, dict) else {}
+
+    def retry_job(
+        self, username: str, password: str, job_id: int
+    ) -> Dict[str, Any]:
+        """Queue a failed or cancelled image again with its stored parameters."""
+        response = self._post(
+            f"/api/jobs/{job_id}/retry",
+            json=None,
+            auth=HTTPBasicAuth(username, password),
+        )
+        data = response.json()
+        return data if isinstance(data, dict) else {}
+
+    def queue_stats(self, username: str, password: str) -> Dict[str, Any]:
+        """Return deployment-wide queue health (counts, ages, backlog)."""
+        response = self._get(
+            "/api/queue/stats", auth=HTTPBasicAuth(username, password)
+        )
+        data = response.json()
+        return data if isinstance(data, dict) else {}
+
+    def download_archive(
+        self, username: str, password: str, archive_id: int
+    ) -> bytes:
+        """Fetch one result archive's bytes for a download button."""
+        try:
+            response = requests.get(
+                f"{self.base_url}/api/archives/{archive_id}/download",
+                auth=HTTPBasicAuth(username, password),
+                timeout=_UPLOAD_TIMEOUT,
+            )
+        except requests.RequestException as exc:  # pragma: no cover
+            raise ApiError(status_code=0, message=str(exc)) from exc
+        self._raise_for_status(response)
+        return response.content
 
     # ------------------------------------------------------------------
     # Internal helpers

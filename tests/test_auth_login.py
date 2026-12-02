@@ -15,6 +15,7 @@ already taken. These tests pin down that
 
 from __future__ import annotations
 
+from datetime import datetime
 import importlib.util
 import json
 import os
@@ -33,6 +34,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from api import main as api_main
 from api.database import Base, get_db
 from api.main import app
+from api.time_utils import format_db_timestamp, parse_db_timestamp, utcnow
 
 
 EMAIL = "Intern1@Example.COM"
@@ -568,6 +570,91 @@ def test_legacy_config_auth_stores_against_the_canonical_username(legacy_backend
     assert len(rows) == 1
     assert rows[0]["username"] == USERNAME
     assert json.loads(rows[0]["config_json"]) == params
+
+
+def test_recovery_codes_are_interchangeable_between_backends(
+    api_client: Any, legacy_backend: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A code issued by either backend is redeemable by the other.
+
+    The FastAPI backend stores fractional seconds while the legacy one stores
+    whole seconds, and both used a different clock; they now share naive UTC
+    and the legacy reader accepts both layouts.
+    """
+    from sqlalchemy import text
+
+    client, testing_session, sent = api_client
+    backend, legacy_sent = legacy_backend
+    with testing_session() as session:
+        db_path = session.get_bind().url.database
+    monkeypatch.setattr(backend, "DB_PATH", db_path)
+    backend.init_db()
+    _register_api(client)
+
+    # FastAPI -> legacy: SQLAlchemy writes a fractional-second timestamp, the
+    # layout the legacy reader used to reject.
+    requested = client.post("/api/recovery/request", json={"email": EMAIL})
+    assert requested.status_code == 200
+    with testing_session() as session:
+        stored_expiry = session.execute(
+            text("SELECT expires_at FROM recovery_codes")
+        ).scalar_one()
+    assert "." in str(stored_expiry)
+    with backend.app.test_client() as legacy:
+        confirmed = legacy.post(
+            "/recover_confirm",
+            data={
+                "email": EMAIL,
+                "code": _recovery_code(sent[-1]),
+                "new_password": NEW_PASSWORD,
+            },
+        )
+        assert confirmed.status_code == 200, confirmed.get_data(as_text=True)
+        assert (
+            legacy.post(
+                "/login", data={"username": USERNAME, "password": NEW_PASSWORD}
+            ).status_code
+            == 200
+        )
+
+    # legacy -> FastAPI: the legacy backend writes whole-second timestamps.
+    legacy_sent.clear()
+    with backend.app.test_client() as legacy:
+        requested = legacy.post("/recover_request", data={"email": EMAIL})
+        assert requested.status_code == 200
+        assert len(legacy_sent) == 1
+    confirmed = client.post(
+        "/api/recovery/confirm",
+        json={
+            "email": EMAIL,
+            "code": _recovery_code(legacy_sent[-1]),
+            "new_password": PASSWORD,
+        },
+    )
+    assert confirmed.status_code == 200, confirmed.json()
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("2026-12-01 06:36:12", datetime(2026, 12, 1, 6, 36, 12)),
+        ("2026-12-01 06:36:12.294226", datetime(2026, 12, 1, 6, 36, 12, 294226)),
+        ("2026-12-01T06:36:12", datetime(2026, 12, 1, 6, 36, 12)),
+        ("2026-12-01T06:36:12Z", datetime(2026, 12, 1, 6, 36, 12)),
+        ("2026-12-01T07:36:12+01:00", datetime(2026, 12, 1, 6, 36, 12)),
+        (datetime(2026, 12, 1, 6, 36, 12), datetime(2026, 12, 1, 6, 36, 12)),
+    ],
+)
+def test_recovery_timestamps_parse_across_stored_formats(raw, expected):
+    """Every timestamp layout either backend can meet is read as naive UTC."""
+    assert parse_db_timestamp(raw) == expected
+
+
+def test_recovery_timestamp_storage_is_naive_utc():
+    """Both backends write the same whole-second UTC layout."""
+    value = datetime(2026, 12, 1, 6, 36, 12, 294226)
+    assert format_db_timestamp(value) == "2026-12-01 06:36:12"
+    assert utcnow().tzinfo is None
 
 
 def test_legacy_recover_confirm_rejects_unknown_email(legacy_backend):

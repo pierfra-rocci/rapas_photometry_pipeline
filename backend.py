@@ -20,6 +20,7 @@ from urllib.parse import quote
 from typing import Any
 
 from src.__version__ import version
+from api.time_utils import format_db_timestamp, parse_db_timestamp, utcnow
 from api.user_ids import initialize_user_id_reservations, reserve_user_id
 
 try:
@@ -44,7 +45,7 @@ def _recovery_is_locked(email):
         if entry is None:
             return False
         count, first_seen = entry
-        if datetime.datetime.now() - first_seen > RECOVERY_WINDOW:
+        if utcnow() - first_seen > RECOVERY_WINDOW:
             del _recovery_failures[key]
             return False
         return count >= RECOVERY_MAX_FAILED_ATTEMPTS
@@ -53,7 +54,7 @@ def _recovery_is_locked(email):
 def _recovery_register_failure(email):
     key = email.strip().lower()
     with _recovery_lock:
-        count, first_seen = _recovery_failures.get(key, (0, datetime.datetime.now()))
+        count, first_seen = _recovery_failures.get(key, (0, utcnow()))
         _recovery_failures[key] = (count + 1, first_seen)
 
 
@@ -172,7 +173,10 @@ def cleanup_expired_codes():
     try:
         with get_db_connection() as conn:
             cur = conn.cursor()
-            cur.execute("DELETE FROM recovery_codes WHERE expires_at < datetime('now')")
+            cur.execute(
+                "DELETE FROM recovery_codes WHERE expires_at < ?",
+                (format_db_timestamp(utcnow()),),
+            )
     except Exception as e:
         print(f"Error cleaning up expired codes: {e}")
 
@@ -362,11 +366,11 @@ def recover_request():
                 (user["email"],),
             )
             code = "".join(secrets.choice(string.digits) for _ in range(6))
-            expires_at = datetime.datetime.now() + datetime.timedelta(minutes=15)
+            expires_at = utcnow() + datetime.timedelta(minutes=15)
             hashed_code = generate_password_hash(code)
             cur.execute(
                 "INSERT INTO recovery_codes (email, code, expires_at) VALUES (?, ?, ?)",
-                (user["email"], hashed_code, expires_at.strftime("%Y-%m-%d %H:%M:%S")),
+                (user["email"], hashed_code, format_db_timestamp(expires_at)),
             )
     except Exception as e:
         print(f"Recovery request error: {e}")
@@ -422,10 +426,12 @@ def recover_confirm():
             recovery_code_id = None
             for recovery_code in recovery_codes:
                 if check_password_hash(recovery_code["code"], code):
-                    expires_at = datetime.datetime.strptime(
-                        recovery_code["expires_at"], "%Y-%m-%d %H:%M:%S"
-                    )
-                    if datetime.datetime.now() > expires_at:
+                    try:
+                        expires_at = parse_db_timestamp(recovery_code["expires_at"])
+                    except (TypeError, ValueError):
+                        # A row we cannot read can never be redeemed.
+                        continue
+                    if utcnow() > expires_at:
                         continue  # Expired code
                     valid_code_found = True
                     recovery_code_id = recovery_code["id"]

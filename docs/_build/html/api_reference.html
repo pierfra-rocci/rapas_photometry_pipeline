@@ -6,14 +6,14 @@
   <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>API Reference &mdash; RAPAS Photometry Pipeline (RPP) v1.9.6 Documentation</title>
+  <title>API Reference &mdash; RAPAS Photometry Pipeline (RPP) v2.0.0 Documentation</title>
       <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
       <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=9edc463e" />
 
   
       <script src="_static/jquery.js?v=5d32c60e"></script>
       <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
-      <script src="_static/documentation_options.js?v=ab3a37ff"></script>
+      <script src="_static/documentation_options.js?v=51b770b3"></script>
       <script src="_static/doctools.js?v=fd6eb6e6"></script>
       <script src="_static/sphinx_highlight.js?v=6ffebe34"></script>
       <script>window.MathJax = {"tex": {"inlineMath": [["$", "$"], ["\\(", "\\)"]], "displayMath": [["$$", "$$"], ["\\[", "\\]"]]}, "options": {"processHtmlClass": "tex2jax_process|mathjax_process|math|output_area"}}</script>
@@ -49,6 +49,7 @@
 <ul class="current">
 <li class="toctree-l1"><a class="reference internal" href="installation.html">Installation Guide</a></li>
 <li class="toctree-l1"><a class="reference internal" href="usage.html">Usage Guide</a></li>
+<li class="toctree-l1"><a class="reference internal" href="batch_analysis.html">Batch Analysis</a></li>
 <li class="toctree-l1"><a class="reference internal" href="user_guide.html">User Guide</a></li>
 <li class="toctree-l1"><a class="reference internal" href="TUTORIAL.html">Step-by-Step Photometry Tutorial</a></li>
 <li class="toctree-l1"><a class="reference internal" href="TUTORIAL_FR.html">Tutoriel pas à pas – Pipeline de Photométrie RAPAS</a></li>
@@ -227,6 +228,13 @@ unavailable or no trails are found.</p>
 </dd>
 <dt><code class="docutils literal notranslate"><span class="pre">src.pipeline.show_subtracted_image(image_sub)</span></code></dt><dd><p>Display the background-subtracted image inside the Streamlit interface.</p>
 </dd>
+<dt><code class="docutils literal notranslate"><span class="pre">src.analysis_service.run_analysis(fits_path,</span> <span class="pre">parameters,</span> <span class="pre">output_dir,</span> <span class="pre">*,</span> <span class="pre">user_id,</span> <span class="pre">original_filename,</span> <span class="pre">...)</span></code></dt><dd><p>Streamlit-free analysis orchestration shared by the interactive page and the
+batch worker; it never calls <code class="docutils literal notranslate"><span class="pre">st.*</span></code>. Returns an <code class="docutils literal notranslate"><span class="pre">AnalysisResult</span></code> whose
+<code class="docutils literal notranslate"><span class="pre">astrocolibri_events</span></code> and <code class="docutils literal notranslate"><span class="pre">tns_objects</span></code> attributes carry the cross-match
+tables (<code class="docutils literal notranslate"><span class="pre">None</span></code> when the service did not run), since the CSV/VOTable export
+cannot hold DataFrame attributes. The ZIP it writes always includes the
+Astro-Colibri and TNS science/template cutout PNGs.</p>
+</dd>
 <dt><code class="docutils literal notranslate"><span class="pre">src.astrometry.solve_with_astrometrynet(file_path)</span></code></dt><dd><p>Run local astrometric solving with the configured Astrometry.net/stdpipe
 stack. Local solver attempts share a 180-second wall-clock budget, adjustable
 with <code class="docutils literal notranslate"><span class="pre">RPP_LOCAL_ASTROMETRY_TIMEOUT_SECONDS</span></code>; other processing and the
@@ -240,9 +248,12 @@ SIMBAD, SkyBoT, Astro-Colibri and the TNS.</p>
 </dd>
 <dt><code class="docutils literal notranslate"><span class="pre">src.tns_catalog.cross_match_tns(...)</span></code></dt><dd><p>Cross-match the photometry catalog with the public TNS objects in the field.
 The daily staged catalogue is cached and reused, each TNS object is paired
-with its closest source at 5, 10, 15, 20 then 30 arcsec, and the <code class="docutils literal notranslate"><span class="pre">tns_*</span></code>
-columns are only added once the catalogue is available (an unavailable TNS
-leaves the exported columns untouched). A shared mirror configured through
+with its closest source at 5, 10, 15, 20 then 30 arcsec. The function itself
+only adds the <code class="docutils literal notranslate"><span class="pre">tns_*</span></code> columns once the catalogue is available; the
+pipeline calls it through <code class="docutils literal notranslate"><span class="pre">enhance_catalog</span></code>, which creates every
+annotation column empty beforehand, so an unavailable TNS leaves those
+columns in place but empty and the exported files keep the same shape. A
+shared mirror configured through
 <code class="docutils literal notranslate"><span class="pre">RPP_TNS_MIRROR_URL</span></code> is queried first and replaces the catalogue whenever
 it answers.</p>
 </dd>

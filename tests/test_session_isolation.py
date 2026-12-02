@@ -112,7 +112,10 @@ class TestParseFitsPurity:
 
         assert data.shape == (4, 4)
         assert calls == []
-        assert any(ui == "warning" for ui, _, _ in messages)
+        # Multi-dimensional data is reported at info level, not as a warning.
+        assert any(
+            ui == "info" and "dimensions" in text for ui, _, text in messages
+        )
 
     def test_corrupt_file_reports_error_message(self):
         import src.tools_app as ta
@@ -278,13 +281,13 @@ class TestLoadFitsReplaysMessages:
 
         data, header = ta.load_fits_data(buf)
         assert data.shape == (3, 3)
-        assert any(kind == "warning" for kind, _ in shown)
+        assert any(kind == "info" and "dimensions" in message for kind, message in shown)
 
         # A second, identical call (cache hit) must replay them again.
         shown.clear()
         buf.seek(0)
         ta.load_fits_data(buf)
-        assert any(kind == "warning" for kind, _ in shown)
+        assert any(kind == "info" and "dimensions" in message for kind, message in shown)
 
     def test_empty_upload_is_reported(self, monkeypatch):
         import src.tools_app as ta

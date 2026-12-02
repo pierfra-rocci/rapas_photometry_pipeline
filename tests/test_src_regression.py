@@ -296,6 +296,46 @@ class TestExtractPixelScale:
         assert value == 0.0
         assert source == "default fallback value"
 
+    def test_wcs_pc_matrix_fallback(self):
+        """STDPIPE-style headers carry the scale only in PC x CDELT."""
+        header = fits.Header(
+            [
+                ("CTYPE1", "RA---TAN-SIP"),
+                ("CTYPE2", "DEC--TAN-SIP"),
+                ("CRVAL1", 289.259061607),
+                ("CRVAL2", -4.84371677195),
+                ("CRPIX1", 506.5),
+                ("CRPIX2", 506.0),
+                ("PC1_1", -0.000174287244898),
+                ("PC1_2", -4.85342424606e-07),
+                ("PC2_1", 4.0851663518e-07),
+                ("PC2_2", -0.00017432687116),
+                ("CDELT1", 1.0),
+                ("CDELT2", 1.0),
+                ("CUNIT1", "deg"),
+                ("CUNIT2", "deg"),
+            ]
+        )
+        value, source = extract_pixel_scale(header)
+        assert value == pytest.approx(0.6275, abs=5e-4)
+        assert "WCS" in source
+
+    def test_wcs_with_absurd_cdelt_is_ignored(self):
+        """A placeholder CDELT of one degree is not a usable pixel scale."""
+        header = fits.Header(
+            [
+                ("CTYPE1", "RA---TAN"),
+                ("CTYPE2", "DEC--TAN"),
+                ("CRVAL1", 10.0),
+                ("CRVAL2", 20.0),
+                ("CRPIX1", 1.0),
+                ("CRPIX2", 1.0),
+                ("CDELT1", 1.0),
+                ("CDELT2", 1.0),
+            ]
+        )
+        assert extract_pixel_scale(header)[0] == 0.0
+
 
 class TestExtractFilterFromHeader:
     def test_none_header(self):
@@ -323,6 +363,19 @@ class TestExtractFilterFromHeader:
         assert raw == "mystery"
         assert mapped == "phot_g_mean_mag"
 
+    def test_rapas_filter_wheel_positions(self):
+        """A is the g position and C the RP one on the RAPAS wheel."""
+        for raw, mapped in (
+            ("RAPAS A", "phot_g_mean_mag"),
+            ("RAPAS C", "phot_rp_mean_mag"),
+            ("RAPAS_A", "phot_g_mean_mag"),
+            ("rapas-c", "phot_rp_mean_mag"),
+        ):
+            assert extract_filter_from_header(fits.Header([("FILTER", raw)])) == (
+                raw,
+                mapped,
+            )
+
     def test_versioned_rapas_bands(self):
         for raw, mapped in (
             ("RAPAS_G", "phot_g_mean_mag"),
@@ -335,6 +388,14 @@ class TestExtractFilterFromHeader:
             assert extract_filter_from_header(fits.Header([("FLT", raw)])) == (
                 raw,
                 mapped,
+            )
+
+    def test_compact_sdss_r_names_map_to_rmag(self):
+        """Spellings without a separator must not fall back to Gaia G."""
+        for raw in ("rsdss", "sdssr", "ps1r", "SDSS-R", "PS1 r", "r_sdss"):
+            assert extract_filter_from_header(fits.Header([("FILTER", raw)])) == (
+                raw,
+                "rmag",
             )
 
     def test_filter_keyword_priority(self):

@@ -760,11 +760,69 @@ def display_catalog_in_aladin(
             }});
             return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
         }}
+        // Aladin formats its coordinate label (the readout under the view) by
+        // rounding degrees, minutes and seconds independently, so a field
+        // centre of 1.99999 degrees is printed as "+01 59 60.0" instead of
+        // rolling the 60 arcseconds over into the next minute.
+        function aladinSexagesimal(value, prec, plus) {{
+            const sign = value < 0 ? '-' : (plus ? '+' : '');
+            if (!isFinite(value)) return sign + 'NaN';
+            // Aladin precision codes: 1 deg, 2 deg.d, 3 deg min, 4 deg min.d,
+            // 5 deg min sec, 6-8 deg min sec with 1..3 decimals.
+            const ticks = prec <= 5
+                ? [0, 3600, 360, 60, 6, 1][prec]
+                : Math.pow(10, prec - 5);
+            // Round the whole angle at the displayed precision *before*
+            // splitting it, so 59.96" really becomes the next minute.
+            const total = Math.round(Math.abs(value) * 3600 * ticks) / ticks;
+            const degrees = Math.floor(total / 3600);
+            const rest = total - degrees * 3600;
+            const minutes = Math.floor(rest / 60);
+            const seconds = rest - minutes * 60;
+            if (prec <= 1) return sign + String(Math.round(total / 3600));
+            if (prec === 2) return sign + (total / 3600).toFixed(1);
+            if (prec === 3) return sign + degrees + ' ' + Math.round(rest / 60);
+            if (prec === 4) return sign + degrees + ' ' + (rest / 60).toFixed(1);
+            if (prec === 5) return sign + degrees + ' ' + minutes + ' ' + Math.round(seconds);
+            const pad = (number) => (number < 10 ? '0' + number : String(number));
+            return sign + pad(degrees) + ' ' + pad(minutes) + ' ' +
+                (seconds < 10 ? '0' : '') + seconds.toFixed(prec - 5);
+        }}
+        function aladinFixCoordinateLabels(api) {{
+            if (!api || typeof api.coo !== 'function') return;
+            let proto;
+            try {{
+                // A.coo() returns an instance of the same Coo class the
+                // coordinate label uses, so its prototype is the shared one.
+                proto = Object.getPrototypeOf(api.coo(0, 0, 6));
+            }} catch (error) {{
+                console.warn('[RPP Aladin] could not patch coordinate labels:', error);
+                return;
+            }}
+            if (!proto || proto.aladinSexagesimalFixed) return;
+            if (typeof proto.format !== 'function') return;
+            const originalFormat = proto.format;
+            proto.format = function (options) {{
+                if (options.indexOf('d') >= 0 || !isFinite(this.prec)) {{
+                    // Decimal frames and the other formats stay untouched.
+                    return originalFormat.call(this, options);
+                }}
+                if (isNaN(this.lon)) this.computeLonLat();
+                let strlon = aladinSexagesimal(this.lon / 15.0, this.prec + 1, false);
+                let strlat = aladinSexagesimal(this.lat, this.prec, false);
+                if (this.lat >= 0) strlat = '+' + strlat;
+                if (options.indexOf('/') >= 0) return strlon + ' ' + strlat;
+                if (options.indexOf('2') >= 0) return [strlon, strlat];
+                return strlon + strlat;
+            }};
+            proto.aladinSexagesimalFixed = true;
+        }}
         async function aladinInitialize(api) {{
             if (!api || !api.init || typeof api.aladin !== 'function') {{
                 throw new Error('The downloaded Aladin library has no usable API.');
             }}
             await aladinWithTimeout(api.init, 'Aladin initialization timed out.');
+            aladinFixCoordinateLabels(api);
             return api;
         }}
         async function aladinLoadLibrary() {{

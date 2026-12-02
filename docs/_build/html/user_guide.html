@@ -6,21 +6,21 @@
   <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>User Guide &mdash; RAPAS Photometry Pipeline (RPP) v1.9.6 Documentation</title>
+  <title>User Guide &mdash; RAPAS Photometry Pipeline (RPP) v2.0.0 Documentation</title>
       <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
       <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=9edc463e" />
 
   
       <script src="_static/jquery.js?v=5d32c60e"></script>
       <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
-      <script src="_static/documentation_options.js?v=ab3a37ff"></script>
+      <script src="_static/documentation_options.js?v=51b770b3"></script>
       <script src="_static/doctools.js?v=fd6eb6e6"></script>
       <script src="_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script src="_static/js/theme.js"></script>
     <link rel="index" title="Index" href="genindex.html" />
     <link rel="search" title="Search" href="search.html" />
     <link rel="next" title="Step-by-Step Photometry Tutorial" href="TUTORIAL.html" />
-    <link rel="prev" title="Usage Guide" href="usage.html" /> 
+    <link rel="prev" title="Batch Analysis" href="batch_analysis.html" /> 
 </head>
 
 <body class="wy-body-for-nav"> 
@@ -47,6 +47,7 @@
 <ul class="current">
 <li class="toctree-l1"><a class="reference internal" href="installation.html">Installation Guide</a></li>
 <li class="toctree-l1"><a class="reference internal" href="usage.html">Usage Guide</a></li>
+<li class="toctree-l1"><a class="reference internal" href="batch_analysis.html">Batch Analysis</a></li>
 <li class="toctree-l1 current"><a class="current reference internal" href="#">User Guide</a><ul>
 <li class="toctree-l2"><a class="reference internal" href="#getting-started">Getting Started</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#application-layout">Application Layout</a></li>
@@ -160,7 +161,7 @@ origin (<code class="docutils literal notranslate"><span class="pre">legacy</spa
 <ul class="simple">
 <li><p>Estimated seeing, detection threshold, FWHM radius factor, and border mask size</p></li>
 <li><p><strong>Pixel scale override</strong> (arcsec/pixel), only needed when the FITS header and WCS give no pixel scale; <code class="docutils literal notranslate"><span class="pre">0</span></code> means automatic</p></li>
-<li><p>Calibration filter band: <code class="docutils literal notranslate"><span class="pre">RAPAS_G</span></code>, <code class="docutils literal notranslate"><span class="pre">RAPAS_GBP</span></code> or <code class="docutils literal notranslate"><span class="pre">RAPAS_GRP</span></code> for the versioned RAPAS (Gaia) filters, or a synthetic UBVRI/ugriz band (the maximum calibration magnitude is fixed at 21, the GAIA catalogue limit). The <code class="docutils literal notranslate"><span class="pre">FILTER</span></code>/<code class="docutils literal notranslate"><span class="pre">FLT</span></code> header value is matched against these names</p></li>
+<li><p>Calibration filter band: <code class="docutils literal notranslate"><span class="pre">RAPAS_G</span></code>, <code class="docutils literal notranslate"><span class="pre">RAPAS_GBP</span></code> or <code class="docutils literal notranslate"><span class="pre">RAPAS_GRP</span></code> for the versioned RAPAS (Gaia) filters, or a synthetic band labelled with its system, <code class="docutils literal notranslate"><span class="pre">U</span></code>/<code class="docutils literal notranslate"><span class="pre">B</span></code>/<code class="docutils literal notranslate"><span class="pre">V</span></code>/<code class="docutils literal notranslate"><span class="pre">R</span></code>/<code class="docutils literal notranslate"><span class="pre">I</span> <span class="pre">(Johnson-Cousins)</span></code> or <code class="docutils literal notranslate"><span class="pre">u</span></code>/<code class="docutils literal notranslate"><span class="pre">g</span></code>/<code class="docutils literal notranslate"><span class="pre">r</span></code>/<code class="docutils literal notranslate"><span class="pre">i</span></code>/<code class="docutils literal notranslate"><span class="pre">z</span> <span class="pre">(SDSS)</span></code> (the maximum calibration magnitude is fixed at 21, the GAIA catalogue limit). <code class="docutils literal notranslate"><span class="pre">R</span> <span class="pre">(Johnson-Cousins)</span></code> and <code class="docutils literal notranslate"><span class="pre">r</span> <span class="pre">(SDSS)</span></code> are different bands, not two spellings of one. Loading an image preselects the band named by its <code class="docutils literal notranslate"><span class="pre">FILTER</span></code>/<code class="docutils literal notranslate"><span class="pre">FLT</span></code> header (<code class="docutils literal notranslate"><span class="pre">RAPAS</span> <span class="pre">A</span></code>/<code class="docutils literal notranslate"><span class="pre">RAPAS</span> <span class="pre">C</span></code> wheel positions, Johnson-Cousins and SDSS names, compact spellings such as <code class="docutils literal notranslate"><span class="pre">rsdss</span></code>); a different value chosen in the sidebar wins. The <code class="docutils literal notranslate"><span class="pre">FILTER</span></code>/<code class="docutils literal notranslate"><span class="pre">FLT</span></code> header value is matched against these names. The analysis summary lists the calibration band directly above the zero point, since the same image has a different zero point in <code class="docutils literal notranslate"><span class="pre">R</span> <span class="pre">(Johnson-Cousins)</span></code> and in <code class="docutils literal notranslate"><span class="pre">r</span> <span class="pre">(SDSS)</span></code>.</p></li>
 <li><p><strong>Astrometry check</strong> to force solving or refining the WCS workflow</p></li>
 <li><p><strong>Transient Candidates</strong> options to enable the transient finder and choose a reference filter</p></li>
 <li><p>Optional Astro-Colibri UID key</p></li>
@@ -259,7 +260,11 @@ closest detected source, keep the closest object when several claim the same
 source, and warn when an association is found only in the loose tiers
 (15 arcsec and beyond for Astro-Colibri, 20 arcsec and beyond for TNS).
 Astro-Colibri matches are exported as <code class="docutils literal notranslate"><span class="pre">astrocolibri_*</span></code> columns and TNS
-matches as <code class="docutils literal notranslate"><span class="pre">tns_name</span></code>, <code class="docutils literal notranslate"><span class="pre">tns_type</span></code>, <code class="docutils literal notranslate"><span class="pre">tns_ra</span></code> and <code class="docutils literal notranslate"><span class="pre">tns_dec</span></code>.
+matches as <code class="docutils literal notranslate"><span class="pre">tns_name</span></code>, <code class="docutils literal notranslate"><span class="pre">tns_type</span></code>, <code class="docutils literal notranslate"><span class="pre">tns_ra</span></code> and <code class="docutils literal notranslate"><span class="pre">tns_dec</span></code>. Every
+annotation column is created before the services are queried, so it is present
+in the export even when that service is unreachable or returns nothing; the
+columns stay empty instead of disappearing, and repeated runs of the same image
+export the same set of columns.
 The TNS query uses the public catalogue staged daily by the TNS
 (<code class="docutils literal notranslate"><span class="pre">tns_public_objects.csv.zip</span></code>), downloaded with a plain <code class="docutils literal notranslate"><span class="pre">GET</span></code> and no API
 key. One copy is shared by every user: the first run of the day downloads it,
@@ -293,6 +298,18 @@ field, then one <code class="docutils literal notranslate"><span class="pre">get
 <code class="docutils literal notranslate"><span class="pre">RPP_TNS_SANDBOX=1</span></code> selects the TNS sandbox.
 The CSV and VOTable outputs carry the same <code class="docutils literal notranslate"><span class="pre">tns_name</span></code> and <code class="docutils literal notranslate"><span class="pre">tns_type</span></code>
 columns whichever source was used.</p>
+<p><strong>Which annotation columns are exported.</strong> The curated export keeps these
+annotation columns, always present and in this order: <code class="docutils literal notranslate"><span class="pre">astrocolibri_name</span></code>,
+<code class="docutils literal notranslate"><span class="pre">astrocolibri_type</span></code>, <code class="docutils literal notranslate"><span class="pre">astrocolibri_classification</span></code>, <code class="docutils literal notranslate"><span class="pre">astrocolibri_ra</span></code>,
+<code class="docutils literal notranslate"><span class="pre">astrocolibri_dec</span></code>, <code class="docutils literal notranslate"><span class="pre">tns_name</span></code>, <code class="docutils literal notranslate"><span class="pre">tns_type</span></code>, <code class="docutils literal notranslate"><span class="pre">tns_ra</span></code>, <code class="docutils literal notranslate"><span class="pre">tns_dec</span></code>,
+<code class="docutils literal notranslate"><span class="pre">simbad_main_id</span></code>, <code class="docutils literal notranslate"><span class="pre">simbad_otype</span></code>, <code class="docutils literal notranslate"><span class="pre">simbad_B</span></code>, <code class="docutils literal notranslate"><span class="pre">simbad_V</span></code>,
+<code class="docutils literal notranslate"><span class="pre">skybot_NAME</span></code>, <code class="docutils literal notranslate"><span class="pre">skybot_OBJECT_TYPE</span></code>, <code class="docutils literal notranslate"><span class="pre">skybot_MAGV</span></code>, <code class="docutils literal notranslate"><span class="pre">aavso_Name</span></code>,
+<code class="docutils literal notranslate"><span class="pre">aavso_Type</span></code>, <code class="docutils literal notranslate"><span class="pre">aavso_Period</span></code> and <code class="docutils literal notranslate"><span class="pre">catalog_matches</span></code>, followed by the pixel
+positions <code class="docutils literal notranslate"><span class="pre">x_center</span></code> and <code class="docutils literal notranslate"><span class="pre">y_center</span></code>. The other annotation columns stay in
+the session, where they feed the Aladin popups, the TNS status panel and the
+transient finder: <code class="docutils literal notranslate"><span class="pre">tns_separation_arcsec</span></code>, <code class="docutils literal notranslate"><span class="pre">simbad_ids</span></code>, <code class="docutils literal notranslate"><span class="pre">qso_name</span></code>,
+<code class="docutils literal notranslate"><span class="pre">qso_redshift</span></code>, <code class="docutils literal notranslate"><span class="pre">qso_Rmag</span></code>, <code class="docutils literal notranslate"><span class="pre">pc10_name</span></code>, <code class="docutils literal notranslate"><span class="pre">pc10_type</span></code>, <code class="docutils literal notranslate"><span class="pre">pc10_Gmag</span></code>,
+<code class="docutils literal notranslate"><span class="pre">pc10_GBPmag</span></code> and <code class="docutils literal notranslate"><span class="pre">pc10_GRPmag</span></code>. They are not written to the CSV/VOTable.</p>
 <p>These services are best-effort integrations. Timeouts, empty responses, or
 temporary network failures are reported in the logs and info notes, and the
 pipeline continues whenever partial results are still usable.</p>
@@ -375,7 +392,7 @@ them. The catalog may also include trace columns such as <code class="docutils l
            </div>
           </div>
           <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
-        <a href="usage.html" class="btn btn-neutral float-left" title="Usage Guide" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="batch_analysis.html" class="btn btn-neutral float-left" title="Batch Analysis" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
         <a href="TUTORIAL.html" class="btn btn-neutral float-right" title="Step-by-Step Photometry Tutorial" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
     </div>
 

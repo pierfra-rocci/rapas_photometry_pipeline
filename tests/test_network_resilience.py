@@ -37,7 +37,11 @@ from src.catalog_mirrors import (
 from src.tools_app import display_catalog_in_aladin
 from src.transient import filter_skybot_candidates
 from src.utils import ensure_source_ids, safe_catalog_query
-from src.xmatch_catalogs import cross_match_with_gaia, enhance_catalog
+from src.xmatch_catalogs import (
+    ANNOTATION_COLUMN_DEFAULTS,
+    cross_match_with_gaia,
+    enhance_catalog,
+)
 
 
 # ─── VizieR ASU-TSV mirror fallback ─────────────────────────────────────────
@@ -848,11 +852,69 @@ def test_enhance_catalog_matches_simbad_skybot_milliquas_and_10pc(monkeypatch):
     assert enhanced.loc[7, "skybot_NAME"] == "Asteroid"
     assert enhanced.loc[7, "qso_name"] == "QSO source"
     assert enhanced.loc[7, "pc10_name"] == "Nearby star"
+    # The full annotation schema is present, answering services or not.
+    assert set(ANNOTATION_COLUMN_DEFAULTS) <= set(enhanced.columns)
     assert request_params["-mime"] == "votable"
     assert request_params["-observer"] == "500"
     assert not any(
         "Error querying VizieR 10 Parsec" in message for message in log_messages
     )
+
+
+def test_enhance_catalog_keeps_annotation_columns_when_services_are_down(monkeypatch):
+    """A dead SkyBoT, TNS or VizieR must not change the exported columns."""
+    table = pd.DataFrame(
+        {"ra": [150.0], "dec": [2.0], "psf_mag": [15.0]}, index=[7]
+    )
+    header = {
+        "CRVAL1": 150.0,
+        "CRVAL2": 2.0,
+        "NAXIS1": 100,
+        "NAXIS2": 100,
+        "DATE-OBS": "2025-06-17T23:44:07",
+    }
+
+    class DeadSimbad:
+        def add_votable_fields(self, *_fields):
+            pass
+
+        def query_region(self, *_args, **_kwargs):
+            raise RuntimeError("SIMBAD unreachable")
+
+    def _unreachable(*_args, **_kwargs):
+        raise RuntimeError("service unreachable")
+
+    monkeypatch.setattr(
+        xmatch_catalogs, "_create_simbad_client", lambda _server: DeadSimbad()
+    )
+    monkeypatch.setattr(type(xmatch_catalogs.Vizier), "query_region", _unreachable)
+    monkeypatch.setattr(
+        type(xmatch_catalogs.Vizier), "query_constraints", _unreachable
+    )
+    monkeypatch.setattr("src.xmatch_catalogs.requests.get", _unreachable)
+    monkeypatch.setattr("src.xmatch_catalogs.requests.post", _unreachable)
+    monkeypatch.setattr(
+        xmatch_catalogs,
+        "cross_match_tns",
+        lambda enhanced, *_args, **_kwargs: (enhanced, []),
+    )
+
+    enhanced, _messages = enhance_catalog(
+        None, table, None, header, pixel_scale_arcsec=1.0
+    )
+
+    # Same columns a fully answering run produces (the success test asserts
+    # the same superset), so a dead service cannot change the export shape.
+    assert set(enhanced.columns) == set(ANNOTATION_COLUMN_DEFAULTS) | {
+        "ra",
+        "dec",
+        "psf_mag",
+    }
+    for column in ANNOTATION_COLUMN_DEFAULTS:
+        values = enhanced[column]
+        empty = values.isna() | (values.astype(str).str.strip() == "")
+        assert bool(empty.all()), column
+    assert len(enhanced) == 1
 
 
 def test_aladin_popup_includes_skybot_and_10pc_matches(monkeypatch):
@@ -1227,6 +1289,104 @@ def test_aladin_falls_back_when_primary_script_download_fails(
     assert "aladinInitialize(module.default)" in html
     assert "CDS Aladin script timed out." in html
     assert "Aladin Lite could not be initialized from either CDS or jsDelivr" in html
+
+
+@pytest.mark.skipif(
+    shutil.which("node") is None, reason="Node.js is required for JavaScript execution"
+)
+def test_aladin_coordinate_label_carries_at_60_arcsec(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The sexagesimal readout must roll 59.9" over into the next minute.
+
+    Aladin's own formatter rounds degrees, minutes and seconds independently,
+    so a field centre of 1.99999 degrees is printed as "+01 59 60.0". The
+    widget replaces ``Coo.format`` on the loaded library so the rounded angle
+    is split afterwards (and leaves decimal frames to Aladin).
+    """
+    html = _render_aladin_widget(monkeypatch)
+    script = re.search(
+        r'<script type="text/javascript">([\s\S]*?)</script>', html
+    ).group(1)
+    harness = r"""
+const vm = require('node:vm');
+const input = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const status = {textContent: ''};
+const viewer = {innerHTML: ''};
+const coordinates = {style: {display: 'none'}};
+class FakeCoo {
+    constructor(lon, lat, prec) {
+        this.lon = lon;
+        this.lat = lat;
+        this.prec = prec;
+    }
+    computeLonLat() {}
+    format() { return 'not-patched'; }
+}
+const good = {
+    init: Promise.resolve(),
+    coo: (lon, lat, prec) => new FakeCoo(lon, lat, prec),
+    aladin: () => ({addCatalog: () => {}, setBaseImageLayer: () => {}}),
+    catalog: () => ({addSources: () => {}, updateShape: () => {}}),
+    source: (ra, dec, data) => ({ra, dec, data})
+};
+const context = {
+    console: {error: () => {}, warn: () => {}, info: () => {}},
+    window: {},
+    document: {
+        getElementById: id =>
+            id === 'aladin-lite-status' ? status
+            : id === 'aladin-lite-coordinates' ? coordinates
+            : viewer,
+        createElement: tag => tag === 'canvas' ? {getContext: () => true} : {},
+        head: {appendChild: script => {
+            context.window.A = good;
+            queueMicrotask(() => script.onload());
+        }}
+    },
+    fetch: () => Promise.resolve({ok: true}),
+    AbortController,
+    setTimeout: (callback, ms) => setTimeout(callback, ms === 8000 ? 10 : ms),
+    clearTimeout,
+    atob: text => Buffer.from(text, 'base64').toString('binary')
+};
+const script = input.script.replace(
+    "import('https://cdn.jsdelivr.net/npm/aladin-lite@3.8.2/dist/aladin.js')",
+    "Promise.resolve({default: window.A})"
+);
+vm.runInNewContext(script, context);
+setTimeout(() => {
+    console.log(JSON.stringify({
+        patched: new FakeCoo(0, 0, 6).aladinSexagesimalFixed === true,
+        carry: new FakeCoo(0, 1.99999, 6).format('s/'),
+        boundary: new FakeCoo(0, 89.999999, 6).format('s/'),
+        ra: new FakeCoo(30.0, 1.5, 6).format('s/'),
+        ordinary: new FakeCoo(0, 1.5, 6).format('s/'),
+        decimal: new FakeCoo(0, 1.99999, 6).format('d/')
+    }));
+}, 80);
+"""
+    result = subprocess.run(
+        [shutil.which("node"), "-e", harness],
+        input=json.dumps({"script": script}),
+        text=True,
+        capture_output=True,
+        timeout=5,
+        check=True,
+    )
+    output = json.loads(result.stdout)
+
+    assert output["patched"] is True
+    # 1.99999 deg is 1d 59m 59.964s: the seconds round up to a full minute.
+    assert output["carry"] == "00 00 00.00 +02 00 00.0"
+    assert "60.0" not in output["carry"]
+    # The same carry works into the next degree.
+    assert output["boundary"] == "00 00 00.00 +90 00 00.0"
+    # Right ascension is shown in hours, to 0.01s.
+    assert output["ra"] == "02 00 00.00 +01 30 00.0"
+    assert output["ordinary"] == "00 00 00.00 +01 30 00.0"
+    # Decimal frames still come from Aladin's own formatter.
+    assert output["decimal"] == "not-patched"
 
 
 @pytest.mark.skipif(

@@ -15,6 +15,7 @@ import pandas as pd
 import pytest
 from astropy.coordinates import SkyCoord
 
+from src import tns_catalog
 from src.tns_catalog import (
     TNS_MATCH_RADII_ARCSEC,
     cross_match_tns,
@@ -98,6 +99,10 @@ def _seed_cache(tmp_path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)
+    # The reader caches parsed frames by mtime, and the filesystem only keeps
+    # millisecond resolution: a test that seeds the same path twice in quick
+    # succession can otherwise read the previous catalogue.
+    tns_catalog._TNS_FRAME_CACHE.pop(path, None)
     return path
 
 

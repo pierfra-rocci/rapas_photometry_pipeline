@@ -6,14 +6,14 @@
   <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Features &mdash; RAPAS Photometry Pipeline (RPP) v1.9.6 Documentation</title>
+  <title>Features &mdash; RAPAS Photometry Pipeline (RPP) v2.0.0 Documentation</title>
       <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
       <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=9edc463e" />
 
   
       <script src="_static/jquery.js?v=5d32c60e"></script>
       <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
-      <script src="_static/documentation_options.js?v=ab3a37ff"></script>
+      <script src="_static/documentation_options.js?v=51b770b3"></script>
       <script src="_static/doctools.js?v=fd6eb6e6"></script>
       <script src="_static/sphinx_highlight.js?v=6ffebe34"></script>
       <script>window.MathJax = {"tex": {"inlineMath": [["$", "$"], ["\\(", "\\)"]], "displayMath": [["$$", "$$"], ["\\[", "\\]"]]}, "options": {"processHtmlClass": "tex2jax_process|mathjax_process|math|output_area"}}</script>
@@ -49,6 +49,7 @@
 <ul class="current">
 <li class="toctree-l1"><a class="reference internal" href="installation.html">Installation Guide</a></li>
 <li class="toctree-l1"><a class="reference internal" href="usage.html">Usage Guide</a></li>
+<li class="toctree-l1"><a class="reference internal" href="batch_analysis.html">Batch Analysis</a></li>
 <li class="toctree-l1"><a class="reference internal" href="user_guide.html">User Guide</a></li>
 <li class="toctree-l1"><a class="reference internal" href="TUTORIAL.html">Step-by-Step Photometry Tutorial</a></li>
 <li class="toctree-l1"><a class="reference internal" href="TUTORIAL_FR.html">Tutoriel pas à pas – Pipeline de Photométrie RAPAS</a></li>
@@ -61,6 +62,7 @@
 <li class="toctree-l2"><a class="reference internal" href="#multi-catalog-cross-matching">Multi-Catalog Cross-Matching</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#transient-detection-beta">Transient Detection (Beta)</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#data-visualization-analysis">Data Visualization &amp; Analysis</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#batch-analysis-queue">Batch Analysis &amp; Queue</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#user-interface-workflow">User Interface &amp; Workflow</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#developer-utilities-and-scripts">Developer Utilities and Scripts</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#output-generation-export">Output Generation &amp; Export</a></li>
@@ -424,9 +426,14 @@ final catalog lacks usable color information for a source</p></li>
 </dd>
 <dt><strong>Magnitude Systems</strong>:</dt><dd><ul class="simple">
 <li><p>Versioned RAPAS bands (<code class="docutils literal notranslate"><span class="pre">RAPAS_G</span></code>, <code class="docutils literal notranslate"><span class="pre">RAPAS_GBP</span></code>, <code class="docutils literal notranslate"><span class="pre">RAPAS_GRP</span></code>) for Gaia
-G, BP and RP photometry</p></li>
+G, BP and RP photometry; the acquisition software’s filter-wheel
+positions <code class="docutils literal notranslate"><span class="pre">RAPAS</span> <span class="pre">A</span></code> and <code class="docutils literal notranslate"><span class="pre">RAPAS</span> <span class="pre">C</span></code> resolve to the same G and RP bands</p></li>
 <li><p>Johnson-Cousins UBVRI synthetic photometry</p></li>
 <li><p>SDSS ugriz synthetic photometry</p></li>
+<li><p>Menu labels name the photometric system (<code class="docutils literal notranslate"><span class="pre">R</span> <span class="pre">(Johnson-Cousins)</span></code> is not
+<code class="docutils literal notranslate"><span class="pre">r</span> <span class="pre">(SDSS)</span></code>), and the interactive and batch pages resolve a <code class="docutils literal notranslate"><span class="pre">FILTER</span></code>
+header through the same table, so one image preselects the same band on
+either page</p></li>
 <li><p>Instrumental to standard magnitude conversion</p></li>
 <li><p>Multi-band calibration support</p></li>
 </ul>
@@ -439,6 +446,14 @@ G, BP and RP photometry</p></li>
 including VizieR catalogue queries for AAVSO VSX and the ASU-TSV fallback.
 Primary and fallback mirrors each receive that limit; the complete mirror
 chain can take longer than 30 seconds.</p>
+<p>Every annotation column is created before the services are queried and stays
+empty when no match is found or the service cannot be reached. A cross-matched
+catalog therefore always carries the same annotation columns in the same order
+(<code class="docutils literal notranslate"><span class="pre">catalog_matches</span></code>, <code class="docutils literal notranslate"><span class="pre">tns_*</span></code>, <code class="docutils literal notranslate"><span class="pre">simbad_*</span></code>, <code class="docutils literal notranslate"><span class="pre">skybot_*</span></code>, <code class="docutils literal notranslate"><span class="pre">aavso_*</span></code> and the
+Astro-Colibri, quasar and 10 Parsec columns), and running the same image twice
+gives the same exported columns whatever the network did. The User Guide lists
+which of these columns are written to the CSV/VOTable and which stay in the
+session (Aladin popups, TNS panel, transient finder).</p>
 <dl class="simple">
 <dt><strong>GAIA DR3 Catalog</strong>:</dt><dd><ul class="simple">
 <li><p>Stellar parameters, proper motions, and photometry</p></li>
@@ -467,7 +482,9 @@ candidates extracted from the science frame for rapid visual inspection;
 each stamp shows the reference-survey template (PanSTARRS north,
 SkyMapper south; when hips2fits cannot serve it, the survey’s own PS1 or
 SkyMapper cutout service is used), the circled source and its calibrated
-magnitude</p></li>
+magnitude; the PNGs are saved as
+<code class="docutils literal notranslate"><span class="pre">&lt;base&gt;_astrocolibri_&lt;NN&gt;_&lt;name&gt;.png</span></code> and packed into the result archive
+for interactive and batch runs alike</p></li>
 <li><p>Search API fallback: if the staged catalogue cannot be obtained, one
 <code class="docutils literal notranslate"><span class="pre">/api/get/search</span></code> cone search over the field followed by
 <code class="docutils literal notranslate"><span class="pre">/api/get/object</span></code> for each object (up to 100) is used instead;
@@ -510,9 +527,17 @@ show an info note</p></li>
 object positions, so the objects of a field are selected by walking the
 tree instead of comparing every catalogue row with the field centre</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">tns_name</span></code> (full designation, e.g. <code class="docutils literal notranslate"><span class="pre">SN</span> <span class="pre">2026abc</span></code>), <code class="docutils literal notranslate"><span class="pre">tns_type</span></code>,
-<code class="docutils literal notranslate"><span class="pre">tns_ra</span></code> and <code class="docutils literal notranslate"><span class="pre">tns_dec</span></code> are exported; <code class="docutils literal notranslate"><span class="pre">TNS;</span> <span class="pre">``</span> <span class="pre">is</span> <span class="pre">added</span> <span class="pre">to</span>
-<span class="pre">``catalog_matches</span></code>, and every TNS object in the field is listed in the
-app with its match status and separation</p></li>
+<code class="docutils literal notranslate"><span class="pre">tns_ra</span></code> and <code class="docutils literal notranslate"><span class="pre">tns_dec</span></code> are exported; they are always present and stay
+empty when the catalogue cannot be read, so a failed TNS leaves the
+exported columns unchanged. <code class="docutils literal notranslate"><span class="pre">TNS;</span> <span class="pre">``</span> <span class="pre">is</span> <span class="pre">added</span> <span class="pre">to</span> <span class="pre">``catalog_matches</span></code>, and
+every TNS object in the field is listed in the app with its match status
+and separation</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">plot_tns_cutouts()</span></code>: the same science-frame + reference-survey
+template stamps as the Astro-Colibri matches, centring the matched
+source and titling each panel with the TNS designation, type and
+calibrated magnitude; the PNGs are saved as
+<code class="docutils literal notranslate"><span class="pre">&lt;base&gt;_tns_&lt;NN&gt;_&lt;designation&gt;.png</span></code> and included in the result archive
+for interactive and batch runs alike</p></li>
 </ul>
 </dd>
 <dt><strong>Solar System Objects (SkyBoT)</strong>:</dt><dd><ul class="simple">
@@ -521,7 +546,9 @@ app with its match status and separation</p></li>
 <li><p>Magnitude predictions and orbital elements</p></li>
 <li><p>Time-dependent position calculations</p></li>
 <li><p>Integration with observation timestamps</p></li>
-<li><p>Graceful handling of timeout or network failures during catalog access</p></li>
+<li><p>Graceful handling of timeout or network failures during catalog access:
+the <code class="docutils literal notranslate"><span class="pre">skybot_*</span></code> columns stay present but empty, so the exported catalog
+keeps the same columns from one run to the next</p></li>
 <li><p>Shared request helper: 3 attempts with growing delay on network errors
 and HTTP 429/5xx, epoch range check, mid-exposure epoch and per-object
 tolerance from the ephemeris uncertainty (10 to 30 arcsec)</p></li>
@@ -618,6 +645,53 @@ candidates sorted by best signal-to-noise ratio</p></li>
 </dd>
 </dl>
 </section>
+<section id="batch-analysis-queue">
+<h2>Batch Analysis &amp; Queue<a class="headerlink" href="#batch-analysis-queue" title="Link to this heading"></a></h2>
+<dl class="simple">
+<dt><strong>Batch Submission</strong>:</dt><dd><ul class="simple">
+<li><p>Dedicated page (<code class="docutils literal notranslate"><span class="pre">pages/batch.py</span></code>) that uploads several FITS images and
+queues them as one batch with a single parameter set</p></li>
+<li><p>Read-only review table (filename, size, FILTER, INSTRUME) before submission,
+because per-image parameters would be misleading with one shared set</p></li>
+<li><p>Optional batch label and optional completion email</p></li>
+<li><p>Validation before anything is queued: validation errors (<code class="docutils literal notranslate"><span class="pre">422</span></code>), unknown
+FITS ids (<code class="docutils literal notranslate"><span class="pre">404</span></code>), two images with the same base filename (<code class="docutils literal notranslate"><span class="pre">400</span></code>) and the
+per-user waiting ceiling (<code class="docutils literal notranslate"><span class="pre">429</span></code>, <code class="docutils literal notranslate"><span class="pre">RPP_MAX_QUEUED_JOBS_PER_USER</span></code>)</p></li>
+</ul>
+</dd>
+<dt><strong>Background Worker</strong>:</dt><dd><ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">scripts/run_worker.py</span></code> claims the oldest queued job atomically, runs the
+same <code class="docutils literal notranslate"><span class="pre">run_analysis()</span></code> as the interactive page, archives the ZIP and
+removes the scratch directory</p></li>
+<li><p>The archive is identical to an interactive run, including the
+Astro-Colibri and TNS science/template cutout PNGs: <code class="docutils literal notranslate"><span class="pre">run_analysis()</span></code>
+renders them headless before the ZIP is built, so a queued image gets the
+same stamps without any browser session</p></li>
+<li><p>Fair ordering: the oldest queued image per user, then the user with the
+fewest processed jobs, so a large batch cannot starve a small one</p></li>
+<li><p>Closing the browser has no effect on queued work; <code class="docutils literal notranslate"><span class="pre">SIGTERM</span></code> finishes the
+job in flight before the worker exits</p></li>
+<li><p>Retry policy: three attempts, heartbeat requeue when a worker dies, and a
+free-space pre-check that leaves jobs <code class="docutils literal notranslate"><span class="pre">QUEUED</span></code> rather than failing them</p></li>
+</ul>
+</dd>
+<dt><strong>Monitoring and Delivery</strong>:</dt><dd><ul class="simple">
+<li><p>Queue-health row (waiting, running, oldest wait, worker heartbeat) from
+<code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/api/queue/stats</span></code>, refreshed with the batch table</p></li>
+<li><p>Batch table refreshed every five seconds without rerunning the page</p></li>
+<li><p>Per-image status, progress and error message; per-archive download button</p></li>
+<li><p>Cancel one queued image or every not-yet-started image of a batch; a
+<code class="docutils literal notranslate"><span class="pre">RUNNING</span></code> image finishes normally and the summary still follows</p></li>
+<li><p>Retry a failed or cancelled image in place: the stored parameters are
+reused, the attempt budget restarts, and the reopened batch is announced
+once the retried image ends</p></li>
+<li><p>One plain-text completion email per batch (counts, elapsed time, one line
+per failure), best effort: a broken SMTP server records <code class="docutils literal notranslate"><span class="pre">notify_failed</span></code>
+and the batch still finishes</p></li>
+</ul>
+</dd>
+</dl>
+</section>
 <section id="user-interface-workflow">
 <h2>User Interface &amp; Workflow<a class="headerlink" href="#user-interface-workflow" title="Link to this heading"></a></h2>
 <dl class="simple">
@@ -679,6 +753,16 @@ and <code class="docutils literal notranslate"><span class="pre">rpp_results/</s
 <dt><strong>Database Migration Utilities</strong>:</dt><dd><ul class="simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">scripts/migrate_add_wcs_zip_tables.py</span></code> for 1.6.0 tracking tables</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">scripts/migrate_legacy_db.py</span></code> for legacy SQLite migration to the API schema</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">scripts/migrate_batch_jobs.py</span></code> rebuilds the queue tables for the batch
+schema, backing the database up first</p></li>
+</ul>
+</dd>
+<dt><strong>Service and Queue Utilities</strong>:</dt><dd><ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">scripts/run_worker.py</span></code> runs the batch queue worker (<code class="docutils literal notranslate"><span class="pre">--once</span></code>,
+<code class="docutils literal notranslate"><span class="pre">--poll-seconds</span></code>, <code class="docutils literal notranslate"><span class="pre">--job-timeout</span></code>, <code class="docutils literal notranslate"><span class="pre">--max-attempts</span></code>); one worker per
+database</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">deploy/install-systemd.sh</span></code> installs <code class="docutils literal notranslate"><span class="pre">rpp-api</span></code> and <code class="docutils literal notranslate"><span class="pre">rpp-worker</span></code> units
+and seeds their environment files</p></li>
 </ul>
 </dd>
 <dt><strong>Standalone Processing Utilities</strong>:</dt><dd><ul class="simple">

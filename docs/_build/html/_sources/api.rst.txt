@@ -41,6 +41,34 @@ FITS Storage
 - ``POST /api/upload/fits``
 - ``GET /api/fits``
 
+Batch Queue and Archives
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+- ``POST /api/batches`` submits one job per FITS id with a shared parameter set
+  (``201``; ``404`` unknown id, ``400`` colliding base filename, ``422``
+  invalid parameters, ``429`` over the per-user queue ceiling)
+- ``GET /api/batches`` lists the account's batches with counts and progress
+- ``GET /api/batches/{batch_id}`` returns the batch with its per-image jobs
+- ``POST /api/batches/{batch_id}/cancel`` cancels every image of the batch that
+  has not started (``409`` when none is queued; a ``RUNNING`` image is kept)
+- ``GET /api/jobs/{job_id}`` returns one job and its event trail
+- ``POST /api/jobs/{job_id}/cancel`` cancels one queued image (``409`` when it is
+  no longer queued)
+- ``POST /api/jobs/{job_id}/retry`` queues a failed or cancelled image again
+  with its stored parameters (``409`` for any other state, ``429`` over the
+  per-user queue ceiling); the batch is reopened so its summary is sent once
+  the retried image ends
+- ``GET /api/archives`` lists the account's result archives
+- ``GET /api/archives/{archive_id}/download`` streams a finished ZIP
+- ``GET /api/queue/stats`` reports deployment-wide queue depth: job counts per
+  status (including ``cancelled``), the oldest queued age, the last worker
+  heartbeat age and how many finished batches still await their closing
+  notification. Authenticated, but deliberately free of account, filename and
+  label detail.
+
+See :doc:`batch_analysis` for the workflow and the worker that drains the
+queue.
+
 Behavior Notes
 --------------
 
@@ -131,6 +159,14 @@ Main Backend Modules
 
 ``api/security.py``
    Authentication helpers and dependency wiring for protected routes.
+
+``api/time_utils.py``
+   Timestamp helpers shared by the FastAPI and legacy Flask backends. Recovery
+   codes are stored in a plain SQLite ``DATETIME`` column, which cannot hold a
+   timezone, so both backends store **naive UTC**: ``utcnow()`` produces it,
+   ``format_db_timestamp()`` writes the seconds-resolution layout, and
+   ``parse_db_timestamp()`` reads back rows written with or without
+   microseconds or an offset.
 
 ``backend.py``
    Legacy Flask backend providing equivalent registration, login, recovery and

@@ -3,26 +3,22 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-import base64
 import hashlib
 import json
 import os
 import secrets
-import smtplib
-import ssl
 import string
 import tempfile
 import threading
 import time
 from datetime import datetime, timedelta, timezone
-from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
 from pathlib import Path
 from fastapi import (  # type: ignore[import]
     Depends,
     FastAPI,
     File,
     HTTPException,
+    Response,
     UploadFile,
     status,
 )
@@ -32,9 +28,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from .batch_routes import router as batch_router
 from .config import CORS_ALLOW_ORIGINS, MAX_UPLOAD_BYTES
 from .database import Base, engine, get_db
 from .models import FitsFile, FitsFileStatus, PasswordRecoveryCode, User
+from .notifications import EmailDeliveryError, EmailNotConfigured, send_email
 from .schemas import (
     ConfigResponse,
     ConfigUpdateRequest,
@@ -48,6 +46,7 @@ from .schemas import (
     RecoveryRequest,
     RegisterRequest,
 )
+from .time_utils import utcnow
 from .security import find_user_by_identifier, get_current_user
 from .storage import build_storage_path
 from .user_ids import initialize_user_id_reservations, reserve_user_id
@@ -64,6 +63,8 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="RAPAS API", version="0.1.0", lifespan=lifespan)
+
+app.include_router(batch_router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -100,7 +101,6 @@ def _ensure_password_strength(password: str) -> None:
 
 RECOVERY_CODE_LENGTH = 6
 RECOVERY_CODE_LIFETIME_MINUTES = 15
-SMTP_TIMEOUT_SECONDS = 15
 RECOVERY_MAX_FAILED_ATTEMPTS = 5
 MAX_CONFIG_BYTES = 256 * 1024
 
@@ -116,7 +116,7 @@ def _recovery_is_locked(email: str) -> bool:
             return False
         count, first_seen = entry
         window = timedelta(minutes=RECOVERY_CODE_LIFETIME_MINUTES)
-        if datetime.utcnow() - first_seen > window:
+        if utcnow() - first_seen > window:
             del _recovery_failures[email]
             return False
         return count >= RECOVERY_MAX_FAILED_ATTEMPTS
@@ -124,19 +124,13 @@ def _recovery_is_locked(email: str) -> bool:
 
 def _recovery_register_failure(email: str) -> None:
     with _recovery_lock:
-        count, first_seen = _recovery_failures.get(email, (0, datetime.utcnow()))
+        count, first_seen = _recovery_failures.get(email, (0, utcnow()))
         _recovery_failures[email] = (count + 1, first_seen)
 
 
 def _recovery_reset(email: str) -> None:
     with _recovery_lock:
         _recovery_failures.pop(email, None)
-
-
-try:  # pragma: no cover - optional SMTP configuration
-    import config as smtp_config  # type: ignore[import]
-except ImportError:  # pragma: no cover - optional SMTP configuration
-    smtp_config = None
 
 
 def _normalize_email(email: str) -> str:
@@ -151,69 +145,33 @@ def _generate_recovery_code() -> str:
 
 def _cleanup_expired_codes(db: Session) -> None:
     """Remove codes that have passed their validity window."""
-    cutoff = datetime.utcnow()
+    cutoff = utcnow()
     db.query(PasswordRecoveryCode).filter(
         PasswordRecoveryCode.expires_at < cutoff
     ).delete(synchronize_session=False)
 
 
+RECOVERY_EMAIL_SUBJECT = "Password Recovery Code"
+
+
 def _send_recovery_email(to_email: str, code: str) -> None:
-    """Dispatch the recovery code via SMTP, raising on failure."""
-    if smtp_config is None:
-        raise HTTPException(
-            status_code=500,
-            detail="Email service is not configured.",
-        )
+    """Dispatch the recovery code via SMTP, raising on failure.
 
-    smtp_server = getattr(smtp_config, "SMTP_SERVER", None)
-    smtp_port = getattr(smtp_config, "SMTP_PORT", None)
-    smtp_user = getattr(smtp_config, "SMTP_USER", None)
-    encoded_pass = getattr(smtp_config, "SMTP_PASS_ENCODED", "")
-
+    The SMTP transport lives in :mod:`api.notifications` so that the batch
+    worker can send completion notices without importing this application.
+    """
     try:
-        smtp_pass = base64.b64decode(encoded_pass).decode() if encoded_pass else None
-    except (ValueError, UnicodeDecodeError) as exc:
+        send_email(
+            to_email,
+            RECOVERY_EMAIL_SUBJECT,
+            f"Your recovery code is: {code}",
+        )
+    except EmailNotConfigured as exc:
         raise HTTPException(
             status_code=500,
             detail="Email service is not configured.",
         ) from exc
-
-    if (
-        smtp_server is None
-        or smtp_port is None
-        or smtp_user is None
-        or smtp_pass is None
-    ):
-        raise HTTPException(
-            status_code=500,
-            detail="Email service is not configured.",
-        )
-
-    try:
-        smtp_server_str = str(smtp_server)
-        smtp_port_int = int(smtp_port)
-        smtp_user_str = str(smtp_user)
-        smtp_pass_str = str(smtp_pass)
-    except (TypeError, ValueError) as exc:  # pragma: no cover - misconfig
-        raise HTTPException(
-            status_code=500,
-            detail="Email service is not configured.",
-        ) from exc
-
-    message = MIMEMultipart()
-    message["From"] = smtp_user_str
-    message["To"] = to_email
-    message["Subject"] = "Password Recovery Code"
-    message.attach(MIMEText(f"Your recovery code is: {code}", "plain"))
-
-    try:
-        with smtplib.SMTP(
-            smtp_server_str, smtp_port_int, timeout=SMTP_TIMEOUT_SECONDS
-        ) as server:
-            server.starttls(context=ssl.create_default_context())
-            server.login(smtp_user_str, smtp_pass_str)
-            server.send_message(message)
-    except (smtplib.SMTPException, OSError) as exc:
+    except EmailDeliveryError as exc:
         raise HTTPException(
             status_code=500,
             detail="Failed to send recovery email.",
@@ -315,7 +273,7 @@ def recovery_request(
 
     code = _generate_recovery_code()
     hashed_code = generate_password_hash(code)
-    expires_at = datetime.utcnow() + timedelta(minutes=RECOVERY_CODE_LIFETIME_MINUTES)
+    expires_at = utcnow() + timedelta(minutes=RECOVERY_CODE_LIFETIME_MINUTES)
 
     record = PasswordRecoveryCode(
         email=user.email,
@@ -382,7 +340,7 @@ def recovery_confirm(
         .all()
     )
 
-    now = datetime.utcnow()
+    now = utcnow()
     valid_code = None
     for candidate in codes:
         if candidate.is_expired(now):
@@ -494,25 +452,64 @@ async def _write_temp_file(upload: UploadFile) -> tuple[Path, str, int]:
     return tmp_path, sha.hexdigest(), size
 
 
+def _upload_response(
+    record: FitsFile, *, duplicate: bool = False
+) -> FitsUploadResponse:
+    """Serialise a stored FITS record for the upload route."""
+    return FitsUploadResponse(
+        id=record.id,
+        original_filename=record.original_filename,
+        stored_relpath=record.stored_relpath,
+        sha256=record.sha256,
+        size_bytes=record.size_bytes,
+        status=record.status,
+        upload_completed_at=record.upload_completed_at,
+        duplicate=duplicate,
+    )
+
+
+def _find_fits_by_hash(db: Session, user_id: int, sha_hex: str) -> "FitsFile | None":
+    """Return the user's stored record for these exact bytes, if any."""
+    return (
+        db.query(FitsFile)
+        .filter(FitsFile.user_id == user_id, FitsFile.sha256 == sha_hex)
+        .first()
+    )
+
+
 @app.post(
     "/api/upload/fits",
     response_model=FitsUploadResponse,
     status_code=status.HTTP_201_CREATED,
 )
 async def upload_fits(
+    response: Response,
     file: UploadFile = File(...),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> FitsUploadResponse:
-    """Persist a FITS upload to disk and store metadata."""
+    """Persist a FITS upload to disk and store metadata.
+
+    Uploading the same bytes twice is not an error: the existing record is
+    returned with ``200`` and ``duplicate=true``. A batch submission re-sends
+    files after a network failure, and a client that has to special-case a
+    ``409`` would either abort the batch or upload a second copy.
+    """
     if not file.filename:
         raise HTTPException(status_code=400, detail="Filename is required.")
 
     tmp_path, sha_hex, size_bytes = await _write_temp_file(file)
+
+    existing = _find_fits_by_hash(db, current_user.id, sha_hex)
+    if existing is not None:
+        # Nothing to store: the exact bytes are already on disk for this user.
+        tmp_path.unlink(missing_ok=True)
+        response.status_code = status.HTTP_200_OK
+        return _upload_response(existing, duplicate=True)
+
     started_at = datetime.now(timezone.utc)
 
     final_path, rel_path = build_storage_path(current_user.id, file.filename)
-    final_path.parent.mkdir(parents=True, exist_ok=True)
 
     try:
         os.replace(tmp_path, final_path)
@@ -543,21 +540,19 @@ async def upload_fits(
         db.rollback()
         # Clean up stored file to keep disk in sync with DB
         final_path.unlink(missing_ok=True)
+        # Two concurrent uploads of the same bytes race past the check above;
+        # the loser adopts the winner's record instead of failing the batch.
+        existing = _find_fits_by_hash(db, current_user.id, sha_hex)
+        if existing is not None:
+            response.status_code = status.HTTP_200_OK
+            return _upload_response(existing, duplicate=True)
         raise HTTPException(
             status_code=409,
             detail="A file with the same hash already exists.",
         ) from exc
 
     db.refresh(fits_record)
-    return FitsUploadResponse(
-        id=fits_record.id,
-        original_filename=fits_record.original_filename,
-        stored_relpath=fits_record.stored_relpath,
-        sha256=fits_record.sha256,
-        size_bytes=fits_record.size_bytes,
-        status=fits_record.status,
-        upload_completed_at=fits_record.upload_completed_at,
-    )
+    return _upload_response(fits_record)
 
 
 @app.get("/api/fits", response_model=FitsFileListResponse)

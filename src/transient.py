@@ -1367,6 +1367,147 @@ def _fetch_hips_template(cutout_header, filter_name, dec_center):
     )
 
 
+def _plot_match_cutouts(
+    match_rows: pd.DataFrame,
+    image: np.ndarray,
+    header: Header,
+    wcs: Any,
+    output_dir: str,
+    base_filename: str,
+    filter_name: str,
+    dec_center: float,
+    *,
+    name_col: str,
+    type_col: str | None,
+    classification_col: str | None,
+    file_tag: str,
+    label: str,
+    interactive: bool = True,
+) -> list[str]:
+    """Plot and save the science/template cutout of each cross-matched row.
+
+    Shared by the Astro-Colibri and TNS cutouts. With ``interactive`` the
+    figure is also rendered in the Streamlit app; without it (batch jobs) only
+    the PNG is written, so it ends up in the result archive.
+    """
+    import os
+
+    saved_paths = []
+    # One HiPS request per run: after an outage the remaining cutouts keep
+    # their science frame only, and a coverage gap is noted just once.
+    hips_service_down = False
+    coverage_note_shown = False
+    for i, (_, row) in enumerate(match_rows.iterrows()):
+        # Build a minimal dict compatible with stdpipe's get_cutout
+        ra = row.get("ra")
+        dec = row.get("dec")
+        if ra is None or dec is None or not (np.isfinite(ra) and np.isfinite(dec)):
+            continue
+
+        # Retrieve the best available magnitude / error for the title
+        mag_val = select_astrocolibri_magnitude(row)
+        mag_err_val = select_astrocolibri_magnitude_error(row)
+
+        name = row.get(name_col, f"{label}_{i + 1}")
+        if name is None or (isinstance(name, float) and not np.isfinite(name)):
+            name = f"{label}_{i + 1}"
+        match_type = row.get(type_col, "") if type_col else ""
+        classification = (
+            row.get(classification_col, "") if classification_col else ""
+        )
+
+        # Derive pixel position from the WCS so the cutout is always centred
+        # on the matched source, whatever the photometry column naming is.
+        try:
+            x, y = wcs.all_world2pix(float(ra), float(dec), 0)
+        except Exception as e:
+            if interactive:
+                st.info(f"Could not compute pixel position for {name}: {e}")
+            continue
+        if not (np.isfinite(x) and np.isfinite(y)):
+            continue
+        cand_dict = {"ra": ra, "dec": dec, "x": float(x), "y": float(y)}
+
+        try:
+            cutout = cutouts.get_cutout(image, cand_dict, 25, header=header)
+        except Exception as e:
+            if interactive:
+                st.info(f"Could not create cutout for {name}: {e}")
+            continue
+
+        survey = None
+        cutout["template"] = None
+        if not hips_service_down:
+            try:
+                cutout["template"], survey = _fetch_hips_template(
+                    cutout.get("header"), filter_name, float(dec)
+                )
+            except Exception:
+                # HipsTemplateServiceError: no CDS host answered in time.
+                hips_service_down = True
+                if interactive:
+                    st.info(HIPS_TEMPLATE_CONNECTION_MESSAGE)
+            else:
+                if cutout["template"] is None and not coverage_note_shown:
+                    coverage_note_shown = True
+                    if interactive:
+                        st.info(HIPS_TEMPLATE_COVERAGE_MESSAGE)
+
+        # Build a descriptive title
+        title_parts = [str(name)]
+        if match_type is not None and pd.notna(match_type) and str(match_type).strip():
+            title_parts.append(str(match_type).strip())
+        if (
+            classification is not None
+            and pd.notna(classification)
+            and str(classification).strip()
+        ):
+            title_parts.append(str(classification).strip())
+        if mag_val is not None:
+            mag_str = f"mag={mag_val:.2f}"
+            if mag_err_val is not None:
+                mag_str += f" ± {mag_err_val:.3f}"
+            title_parts.append(mag_str)
+        if survey:
+            title_parts.append(f"ref: {survey}")
+        title = " | ".join(title_parts)
+
+        fig = plot_cutout(
+            cutout,
+            planes=["image", "template"],
+            qq=[1, 99],
+            stretch="linear",
+            title=title,
+            mark_ra=ra,
+            mark_dec=dec,
+            mark_r=8,
+        )
+        if interactive:
+            st.pyplot(fig)
+
+        # Save PNG to output_dir so it ends up in the ZIP
+        try:
+            safe_name = sanitize_astrocolibri_name(name)
+            png_filename = (
+                f"{base_filename}_{file_tag}_{i + 1:02d}_{safe_name}.png"
+            )
+            png_path = os.path.join(output_dir, png_filename)
+            fig.savefig(png_path, dpi=100, bbox_inches="tight")
+            saved_paths.append(png_path)
+        except Exception as e:
+            if interactive:
+                st.info(f"Could not save {label} cutout PNG: {e}")
+
+        plt.close(fig)
+
+    if saved_paths and interactive:
+        st.success(
+            f"Saved {len(saved_paths)} {label} cutout image(s) to the results archive."
+        )
+
+    return saved_paths
+
+
 def plot_astrocolibri_cutouts(
     final_table: pd.DataFrame | None,
     image: np.ndarray | None,
@@ -1375,6 +1516,7 @@ def plot_astrocolibri_cutouts(
     base_filename: str,
     filter_name: str = "r",
     dec_center: float = 0.0,
+    interactive: bool = True,
 ) -> list[str] | None:
     """Display and save cutout images for all Astro-Colibri cross-matches.
 
@@ -1400,9 +1542,10 @@ def plot_astrocolibri_cutouts(
     dec_center : float, optional
         Declination of the field centre in degrees. Used to pick the
         hemisphere-appropriate survey (PanSTARRS north / SkyMapper south).
+    interactive : bool, optional
+        Render the figures in Streamlit (default). A batch run passes
+        ``False`` and only writes the PNGs for the result archive.
     """
-    import os
-
     if final_table is None or len(final_table) == 0:
         return
 
@@ -1415,117 +1558,103 @@ def plot_astrocolibri_cutouts(
         return
 
     if image is None:
-        st.info("Astro-Colibri cutouts skipped: no image data.")
+        if interactive:
+            st.info("Astro-Colibri cutouts skipped: no image data.")
         return []
     if header is None:
-        st.info("Astro-Colibri cutouts skipped: no celestial WCS header.")
+        if interactive:
+            st.info("Astro-Colibri cutouts skipped: no celestial WCS header.")
         return []
     header, _ = fix_header(header)
     wcs, wcs_error, _ = safe_wcs_create(header)
     if wcs is None:
-        st.info(f"Astro-Colibri cutouts skipped: invalid celestial WCS: {wcs_error}")
+        if interactive:
+            st.info(
+                f"Astro-Colibri cutouts skipped: invalid celestial WCS: {wcs_error}"
+            )
         return []
 
-    st.subheader("Astro-Colibri Match Cutouts")
+    if interactive:
+        st.subheader("Astro-Colibri Match Cutouts")
 
-    saved_paths = []
-    # One HiPS request per run: after an outage the remaining cutouts keep
-    # their science frame only, and a coverage gap is noted just once.
-    hips_service_down = False
-    coverage_note_shown = False
-    for i, (_, row) in enumerate(ac_rows.iterrows()):
-        # Build a minimal dict compatible with stdpipe's get_cutout
-        ra = row.get("ra")
-        dec = row.get("dec")
-        if ra is None or dec is None or not (np.isfinite(ra) and np.isfinite(dec)):
-            continue
+    return _plot_match_cutouts(
+        ac_rows,
+        image,
+        header,
+        wcs,
+        output_dir,
+        base_filename,
+        filter_name,
+        dec_center,
+        name_col="astrocolibri_name",
+        type_col="astrocolibri_type",
+        classification_col="astrocolibri_classification",
+        file_tag="astrocolibri",
+        label="Astro-Colibri",
+        interactive=interactive,
+    )
 
-        # Retrieve the best available magnitude / error for the title
-        mag_val = select_astrocolibri_magnitude(row)
-        mag_err_val = select_astrocolibri_magnitude_error(row)
 
-        name = row.get("astrocolibri_name", f"AC_{i + 1}")
-        ac_type = row.get("astrocolibri_type", "")
-        ac_class = row.get("astrocolibri_classification", "")
+def plot_tns_cutouts(
+    final_table: pd.DataFrame | None,
+    image: np.ndarray | None,
+    header: Header | dict[str, Any] | None,
+    output_dir: str,
+    base_filename: str,
+    filter_name: str = "r",
+    dec_center: float = 0.0,
+    interactive: bool = True,
+) -> list[str] | None:
+    """Display and save cutout images for all TNS cross-matches.
 
-        # Derive pixel position from the WCS so the cutout is always centred
-        # on the matched source, whatever the photometry column naming is.
-        try:
-            x, y = wcs.all_world2pix(float(ra), float(dec), 0)
-        except Exception as e:
-            st.info(f"Could not compute pixel position for {name}: {e}")
-            continue
-        if not (np.isfinite(x) and np.isfinite(y)):
-            continue
-        cand_dict = {"ra": ra, "dec": dec, "x": float(x), "y": float(y)}
+    Mirrors :func:`plot_astrocolibri_cutouts` for rows carrying a
+    ``tns_name``: each stamp pairs the science frame with the reference-survey
+    template and is saved as ``<base>_tns_<NN>_<name>.png`` for the archive.
+    """
+    if final_table is None or len(final_table) == 0:
+        return
 
-        try:
-            cutout = cutouts.get_cutout(image, cand_dict, 25, header=header)
-        except Exception as e:
-            st.info(f"Could not create cutout for {name}: {e}")
-            continue
+    if "tns_name" not in final_table.columns:
+        return
 
-        survey = None
-        cutout["template"] = None
-        if not hips_service_down:
-            try:
-                cutout["template"], survey = _fetch_hips_template(
-                    cutout.get("header"), filter_name, float(dec)
-                )
-            except Exception:
-                # HipsTemplateServiceError: no CDS host answered in time.
-                hips_service_down = True
-                st.info(HIPS_TEMPLATE_CONNECTION_MESSAGE)
-            else:
-                if cutout["template"] is None and not coverage_note_shown:
-                    coverage_note_shown = True
-                    st.info(HIPS_TEMPLATE_COVERAGE_MESSAGE)
+    tns_rows = final_table[final_table["tns_name"].notna()].copy()
+    if len(tns_rows) == 0:
+        return
 
-        # Build a descriptive title
-        title_parts = [str(name)]
-        if ac_type:
-            title_parts.append(str(ac_type))
-        if ac_class:
-            title_parts.append(str(ac_class))
-        if mag_val is not None:
-            mag_str = f"mag={mag_val:.2f}"
-            if mag_err_val is not None:
-                mag_str += f" ± {mag_err_val:.3f}"
-            title_parts.append(mag_str)
-        if survey:
-            title_parts.append(f"ref: {survey}")
-        title = " | ".join(title_parts)
+    if image is None:
+        if interactive:
+            st.info("TNS cutouts skipped: no image data.")
+        return []
+    if header is None:
+        if interactive:
+            st.info("TNS cutouts skipped: no celestial WCS header.")
+        return []
+    header, _ = fix_header(header)
+    wcs, wcs_error, _ = safe_wcs_create(header)
+    if wcs is None:
+        if interactive:
+            st.info(f"TNS cutouts skipped: invalid celestial WCS: {wcs_error}")
+        return []
 
-        fig = plot_cutout(
-            cutout,
-            planes=["image", "template"],
-            qq=[1, 99],
-            stretch="linear",
-            title=title,
-            mark_ra=ra,
-            mark_dec=dec,
-            mark_r=8,
-        )
-        st.pyplot(fig)
+    if interactive:
+        st.subheader("TNS Match Cutouts")
 
-        # Save PNG to output_dir so it ends up in the ZIP
-        try:
-            safe_name = sanitize_astrocolibri_name(name)
-            png_filename = f"{base_filename}_astrocolibri_{i + 1:02d}_{safe_name}.png"
-            png_path = os.path.join(output_dir, png_filename)
-            fig.savefig(png_path, dpi=100, bbox_inches="tight")
-            saved_paths.append(png_path)
-        except Exception as e:
-            st.info(f"Could not save Astro-Colibri cutout PNG: {e}")
-
-        plt.close(fig)
-
-    if saved_paths:
-        st.success(
-            f"Saved {len(saved_paths)} Astro-Colibri cutout image(s) to the results archive."
-        )
-
-    return saved_paths
+    return _plot_match_cutouts(
+        tns_rows,
+        image,
+        header,
+        wcs,
+        output_dir,
+        base_filename,
+        filter_name,
+        dec_center,
+        name_col="tns_name",
+        type_col="tns_type",
+        classification_col=None,
+        file_tag="tns",
+        label="TNS",
+        interactive=interactive,
+    )
 
 
 def _imshow(

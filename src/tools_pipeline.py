@@ -79,23 +79,24 @@ BACKGROUND_EXCLUDE_PERCENTILE = 10.0
 # over-smooths the model and leaves large-scale residuals.
 BACKGROUND_SMALL_MESH_THRESHOLD = 12
 
-# Versioned RAPAS (Gaia) calibration bands. A V2 of these filters is expected
-# next year, so the band names carry their version: "RAPAS_G", "RAPAS_GBP" and
-# "RAPAS_GRP". Acquisition software writes the same names in FILTER/FLT.
+# Calibration bands offered by the pages. The labels name the photometric
+# system because a bare "R" and "r" are different bands: Johnson-Cousins R is
+# not SDSS r. Labels are display text only: ``GAIA_BAND_PREFIXES`` fixes the
+# catalogue column prefixes, so relabelling never renames columns.
 GAIA_BANDS = [
     ("RAPAS_G", "phot_g_mean_mag"),
     ("RAPAS_GBP", "phot_bp_mean_mag"),
     ("RAPAS_GRP", "phot_rp_mean_mag"),
-    ("U", "u_jkc_mag"),
-    ("V", "v_jkc_mag"),
-    ("B", "b_jkc_mag"),
-    ("R", "r_jkc_mag"),
-    ("I", "i_jkc_mag"),
-    ("u", "u_sdss_mag"),
-    ("g", "gmag"),
-    ("r", "rmag"),
-    ("i", "imag"),
-    ("z", "zmag"),
+    ("U (Johnson-Cousins)", "u_jkc_mag"),
+    ("V (Johnson-Cousins)", "v_jkc_mag"),
+    ("B (Johnson-Cousins)", "b_jkc_mag"),
+    ("R (Johnson-Cousins)", "r_jkc_mag"),
+    ("I (Johnson-Cousins)", "i_jkc_mag"),
+    ("u (SDSS)", "u_sdss_mag"),
+    ("g (SDSS)", "gmag"),
+    ("r (SDSS)", "rmag"),
+    ("i (SDSS)", "imag"),
+    ("z (SDSS)", "zmag"),
 ]
 
 
@@ -106,6 +107,18 @@ GAIA_BAND_PREFIXES = {
     "phot_g_mean_mag": "rapasg",
     "phot_bp_mean_mag": "rapasbp",
     "phot_rp_mean_mag": "rapasrp",
+    # Synthetic bands: explicit so the system-qualified menu labels stay free
+    # text while the columns keep the names earlier catalogues already use.
+    "u_jkc_mag": "u",
+    "v_jkc_mag": "v",
+    "b_jkc_mag": "b",
+    "r_jkc_mag": "r",
+    "i_jkc_mag": "i",
+    "u_sdss_mag": "u",
+    "gmag": "g",
+    "rmag": "r",
+    "imag": "i",
+    "zmag": "z",
 }
 
 
@@ -471,6 +484,12 @@ FILTER_DICT = {
     "sdss_r": "rmag",
     "sdss_i": "imag",
     "sdss_z": "zmag",
+    # Compact no-separator spellings some acquisition software writes; without
+    # them these headers fell through to the Gaia G default.
+    "rsdss": "rmag",
+    "sdssr": "rmag",
+    "psr": "rmag",
+    "ps1r": "rmag",
     "g": "gmag",
     "z": "zmag",
     # Gaia system
@@ -484,6 +503,13 @@ FILTER_DICT = {
     "rapasg": "phot_g_mean_mag",
     "rapasgbp": "phot_bp_mean_mag",
     "rapasgrp": "phot_rp_mean_mag",
+    # Filter-wheel positions: the RAPAS acquisition software writes "RAPAS A"
+    # and "RAPAS C" instead of the v2 band names. A is the g position and C the
+    # RP one, so a batch can pick the right calibration band from the header.
+    "rapas_a": "phot_g_mean_mag",
+    "rapas_c": "phot_rp_mean_mag",
+    "rapasa": "phot_g_mean_mag",
+    "rapasc": "phot_rp_mean_mag",
     "bp": "phot_bp_mean_mag",
     "rp": "phot_rp_mean_mag",
     "g_gaia": "phot_g_mean_mag",
@@ -800,7 +826,10 @@ def extract_pixel_scale(header):
     2. Uses CD matrix elements (CD1_1, CD2_2) converted from deg to arcsec.
     3. Calculates from pixel size ('XPIXSZ') and focal length ('FOCALLEN'),
        using the simple formula: 206 × pixel_size_microns / focal_length_mm.
-    4. If none of the above succeed, returns a default value.
+    4. Falls back to the celestial WCS itself. Solver-written headers such as
+       the STDPIPE/astrometry.net ones use a 'PC' matrix with
+       'CDELT1' = 'CDELT2' = 1.0, so the scale only appears in the matrix.
+    5. If none of the above succeed, returns a default value.
 
     Parameters
     ----------
@@ -898,7 +927,37 @@ def extract_pixel_scale(header):
                 f"calculated: 206 × {pixel_size_microns} {unit_desc} / {focal_length} mm",
             )
 
-    # Method 4: Default fallback
+    # Method 4: the WCS pixel scales (PC matrix x CDELT). A header can carry a
+    # complete solution without any of the keywords above; WCS() applies the
+    # PC/CDELT pair and the projection, so the scales come out in deg/pixel.
+    try:
+        import warnings
+
+        from astropy.wcs import WCS
+
+        with warnings.catch_warnings():
+            # Header quirks (e.g. 'datfix' on MJD-OBS) must not reach the log.
+            warnings.simplefilter("ignore")
+            wcs = WCS(header)
+        if wcs.has_celestial:
+            # astropy returns one Quantity per axis (deg) in a plain list;
+            # older versions return a bare float array.
+            scales = wcs.proj_plane_pixel_scales()
+            items = scales if isinstance(scales, (list, tuple)) else [scales]
+            scales_arcsec = []
+            for item in items:
+                if hasattr(item, "to_value"):
+                    scales_arcsec.append(float(item.to_value("arcsec")))
+                else:  # older astropy returns bare degrees
+                    scales_arcsec.append(float(item) * 3600.0)
+            scale = float(np.nanmean(scales_arcsec[:2]))
+            if np.isfinite(scale) and 0.01 <= scale <= 100:
+                return scale, "from WCS pixel scales"
+    except Exception:
+        # Not a WCS header, or astropy could not build one: fall through.
+        pass
+
+    # Method 5: Default fallback
     return 0.0, "default fallback value"
 
 
@@ -1799,6 +1858,15 @@ def estimate_background(image_data, box_size=64, filter_size=5, figure=True):
     return bkg, fig_bkg, plot_error
 
 
+def normalize_filter_name(raw_filter: str) -> str:
+    """Normalise a raw ``FILTER``/``FLT`` value for :data:`FILTER_DICT`.
+
+    Lower-cases the value and turns spaces and dashes into underscores, so
+    ``"Cousins R"``, ``"cousins-r"`` and ``"COUSINS_R"`` share one key.
+    """
+    return raw_filter.strip().lower().replace(" ", "_").replace("-", "_")
+
+
 def extract_filter_from_header(header):
     """
     Extract and normalize filter name from FITS header.
@@ -1830,12 +1898,28 @@ def extract_filter_from_header(header):
         return "Unknown", "phot_g_mean_mag"
 
     # Normalize the filter name
-    normalized = raw_filter.lower().replace(" ", "_").replace("-", "_")
+    normalized = normalize_filter_name(raw_filter)
 
     # Map to GAIA band
     mapped_band = FILTER_DICT.get(normalized, "phot_g_mean_mag")
 
     return raw_filter, mapped_band
+
+
+def calibration_band_from_header(header) -> str | None:
+    """Return the calibration band a FITS header names, or None when unknown.
+
+    Unlike :func:`extract_filter_from_header`, which falls back to Gaia G, an
+    unrecognised filter returns None so a page can keep its current selection
+    instead of silently calibrating in G. Both the interactive and the batch
+    page use this, so a given header resolves to the same band everywhere:
+    ``RAPAS A``/``RAPAS_G`` to G, ``RAPAS C``/``RAPAS_GRP`` to RP, ``R`` and
+    ``Cousins R`` to Johnson-Cousins R, ``rsdss``/``SDSS_r`` to SDSS r.
+    """
+    raw_filter, _mapped = extract_filter_from_header(header)
+    if raw_filter == "Unknown":
+        return None
+    return FILTER_DICT.get(normalize_filter_name(raw_filter))
 
 
 def format_filter_mismatch_message(filter_raw, filter_mapped) -> str:

@@ -858,6 +858,46 @@ def astrocolibri_match_radius(separation_arcsec, radii=ASTROCOLIBRI_MATCH_RADII_
     return None
 
 
+# Annotation columns owned by the cross-match steps, with the empty value each
+# step uses. They are created before any query so the shape of the catalog does
+# not depend on which service answered: an unreachable SkyBoT, an unavailable
+# TNS catalogue or a VizieR mirror returning nothing leaves the columns empty
+# instead of dropping them, and two runs of the same image always export the
+# same columns.
+ANNOTATION_COLUMN_DEFAULTS = {
+    "astrocolibri_name": None,
+    "astrocolibri_type": None,
+    "astrocolibri_classification": None,
+    "astrocolibri_ra": np.nan,
+    "astrocolibri_dec": np.nan,
+    "tns_name": None,
+    "tns_type": None,
+    "tns_ra": np.nan,
+    "tns_dec": np.nan,
+    "tns_separation_arcsec": np.nan,
+    "simbad_main_id": None,
+    "simbad_otype": None,
+    "simbad_ids": None,
+    "simbad_B": None,
+    "simbad_V": None,
+    "skybot_NAME": None,
+    "skybot_OBJECT_TYPE": None,
+    "skybot_MAGV": None,
+    "aavso_Name": None,
+    "aavso_Type": None,
+    "aavso_Period": None,
+    "qso_name": None,
+    "qso_redshift": None,
+    "qso_Rmag": None,
+    "pc10_name": None,
+    "pc10_type": None,
+    "pc10_Gmag": None,
+    "pc10_GBPmag": None,
+    "pc10_GRPmag": None,
+    "catalog_matches": "",
+}
+
+
 def enhance_catalog(
     api_key,
     final_table,
@@ -900,6 +940,13 @@ def enhance_catalog(
     tuple (pandas.DataFrame, list[str])
         - enhanced_table: Input dataframe with added catalog information.
         - log_messages: List of log messages.
+
+    Notes
+    -----
+    ``ANNOTATION_COLUMN_DEFAULTS`` is applied before any query, so a service
+    that is unreachable or returns nothing leaves its columns empty instead of
+    changing the table's shape: two runs of the same image export the same
+    columns.
     """
     log_messages = []
     # Add input validation at the beginning
@@ -918,6 +965,12 @@ def enhance_catalog(
 
     # Make a copy to avoid modifying the original table
     enhanced_table = final_table.copy()
+
+    # Create every annotation column empty before querying anything, so a
+    # service that is down cannot change the exported columns.
+    for column, default in ANNOTATION_COLUMN_DEFAULTS.items():
+        if column not in enhanced_table.columns:
+            enhanced_table[column] = default
 
     # Filter out sources with NaN coordinates at the beginning
     valid_coords_mask = (

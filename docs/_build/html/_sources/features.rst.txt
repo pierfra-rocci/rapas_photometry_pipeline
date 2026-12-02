@@ -294,9 +294,14 @@ Photometric Calibration
 
 **Magnitude Systems**:
    - Versioned RAPAS bands (``RAPAS_G``, ``RAPAS_GBP``, ``RAPAS_GRP``) for Gaia
-     G, BP and RP photometry
+     G, BP and RP photometry; the acquisition software's filter-wheel
+     positions ``RAPAS A`` and ``RAPAS C`` resolve to the same G and RP bands
    - Johnson-Cousins UBVRI synthetic photometry
    - SDSS ugriz synthetic photometry
+   - Menu labels name the photometric system (``R (Johnson-Cousins)`` is not
+     ``r (SDSS)``), and the interactive and batch pages resolve a ``FILTER``
+     header through the same table, so one image preselects the same band on
+     either page
    - Instrumental to standard magnitude conversion
    - Multi-band calibration support
 
@@ -307,6 +312,15 @@ SIMBAD, Gaia TAP, and VizieR requests share a 30-second timeout per request,
 including VizieR catalogue queries for AAVSO VSX and the ASU-TSV fallback.
 Primary and fallback mirrors each receive that limit; the complete mirror
 chain can take longer than 30 seconds.
+
+Every annotation column is created before the services are queried and stays
+empty when no match is found or the service cannot be reached. A cross-matched
+catalog therefore always carries the same annotation columns in the same order
+(``catalog_matches``, ``tns_*``, ``simbad_*``, ``skybot_*``, ``aavso_*`` and the
+Astro-Colibri, quasar and 10 Parsec columns), and running the same image twice
+gives the same exported columns whatever the network did. The User Guide lists
+which of these columns are written to the CSV/VOTable and which stay in the
+session (Aladin popups, TNS panel, transient finder).
 
 **GAIA DR3 Catalog**:
    - Stellar parameters, proper motions, and photometry
@@ -333,7 +347,9 @@ chain can take longer than 30 seconds.
      each stamp shows the reference-survey template (PanSTARRS north,
      SkyMapper south; when hips2fits cannot serve it, the survey's own PS1 or
      SkyMapper cutout service is used), the circled source and its calibrated
-     magnitude
+     magnitude; the PNGs are saved as
+     ``<base>_astrocolibri_<NN>_<name>.png`` and packed into the result archive
+     for interactive and batch runs alike
    - Search API fallback: if the staged catalogue cannot be obtained, one
      ``/api/get/search`` cone search over the field followed by
      ``/api/get/object`` for each object (up to 100) is used instead;
@@ -375,9 +391,17 @@ chain can take longer than 30 seconds.
      object positions, so the objects of a field are selected by walking the
      tree instead of comparing every catalogue row with the field centre
    - ``tns_name`` (full designation, e.g. ``SN 2026abc``), ``tns_type``,
-     ``tns_ra`` and ``tns_dec`` are exported; ``TNS; `` is added to
-     ``catalog_matches``, and every TNS object in the field is listed in the
-     app with its match status and separation
+     ``tns_ra`` and ``tns_dec`` are exported; they are always present and stay
+     empty when the catalogue cannot be read, so a failed TNS leaves the
+     exported columns unchanged. ``TNS; `` is added to ``catalog_matches``, and
+     every TNS object in the field is listed in the app with its match status
+     and separation
+   - ``plot_tns_cutouts()``: the same science-frame + reference-survey
+     template stamps as the Astro-Colibri matches, centring the matched
+     source and titling each panel with the TNS designation, type and
+     calibrated magnitude; the PNGs are saved as
+     ``<base>_tns_<NN>_<designation>.png`` and included in the result archive
+     for interactive and batch runs alike
 
 **Solar System Objects (SkyBoT)**:
    - Moving object identification and ephemeris
@@ -385,7 +409,9 @@ chain can take longer than 30 seconds.
    - Magnitude predictions and orbital elements
    - Time-dependent position calculations
    - Integration with observation timestamps
-   - Graceful handling of timeout or network failures during catalog access
+   - Graceful handling of timeout or network failures during catalog access:
+     the ``skybot_*`` columns stay present but empty, so the exported catalog
+     keeps the same columns from one run to the next
    - Shared request helper: 3 attempts with growing delay on network errors
      and HTTP 429/5xx, epoch range check, mid-exposure epoch and per-object
      tolerance from the ephemeris uncertainty (10 to 30 arcsec)
@@ -467,6 +493,48 @@ Data Visualization & Analysis
    - Coordinate information and quality indicators
    - Export capabilities in multiple formats
 
+Batch Analysis & Queue
+----------------------
+
+**Batch Submission**:
+   - Dedicated page (``pages/batch.py``) that uploads several FITS images and
+     queues them as one batch with a single parameter set
+   - Read-only review table (filename, size, FILTER, INSTRUME) before submission,
+     because per-image parameters would be misleading with one shared set
+   - Optional batch label and optional completion email
+   - Validation before anything is queued: validation errors (``422``), unknown
+     FITS ids (``404``), two images with the same base filename (``400``) and the
+     per-user waiting ceiling (``429``, ``RPP_MAX_QUEUED_JOBS_PER_USER``)
+
+**Background Worker**:
+   - ``scripts/run_worker.py`` claims the oldest queued job atomically, runs the
+     same ``run_analysis()`` as the interactive page, archives the ZIP and
+     removes the scratch directory
+   - The archive is identical to an interactive run, including the
+     Astro-Colibri and TNS science/template cutout PNGs: ``run_analysis()``
+     renders them headless before the ZIP is built, so a queued image gets the
+     same stamps without any browser session
+   - Fair ordering: the oldest queued image per user, then the user with the
+     fewest processed jobs, so a large batch cannot starve a small one
+   - Closing the browser has no effect on queued work; ``SIGTERM`` finishes the
+     job in flight before the worker exits
+   - Retry policy: three attempts, heartbeat requeue when a worker dies, and a
+     free-space pre-check that leaves jobs ``QUEUED`` rather than failing them
+
+**Monitoring and Delivery**:
+   - Queue-health row (waiting, running, oldest wait, worker heartbeat) from
+     ``GET /api/queue/stats``, refreshed with the batch table
+   - Batch table refreshed every five seconds without rerunning the page
+   - Per-image status, progress and error message; per-archive download button
+   - Cancel one queued image or every not-yet-started image of a batch; a
+     ``RUNNING`` image finishes normally and the summary still follows
+   - Retry a failed or cancelled image in place: the stored parameters are
+     reused, the attempt budget restarts, and the reopened batch is announced
+     once the retried image ends
+   - One plain-text completion email per batch (counts, elapsed time, one line
+     per failure), best effort: a broken SMTP server records ``notify_failed``
+     and the batch still finishes
+
 User Interface & Workflow
 -------------------------
 
@@ -520,6 +588,15 @@ Developer Utilities and Scripts
 **Database Migration Utilities**:
    - ``scripts/migrate_add_wcs_zip_tables.py`` for 1.6.0 tracking tables
    - ``scripts/migrate_legacy_db.py`` for legacy SQLite migration to the API schema
+   - ``scripts/migrate_batch_jobs.py`` rebuilds the queue tables for the batch
+     schema, backing the database up first
+
+**Service and Queue Utilities**:
+   - ``scripts/run_worker.py`` runs the batch queue worker (``--once``,
+     ``--poll-seconds``, ``--job-timeout``, ``--max-attempts``); one worker per
+     database
+   - ``deploy/install-systemd.sh`` installs ``rpp-api`` and ``rpp-worker`` units
+     and seeds their environment files
 
 **Standalone Processing Utilities**:
    - ``scripts/satellite_trail_detector.py`` for experimental satellite trail masking

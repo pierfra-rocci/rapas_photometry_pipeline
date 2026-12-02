@@ -14,6 +14,7 @@ from astropy.table import Table
 from astropy.wcs import WCS
 from streamlit.testing.v1 import AppTest
 
+import src.analysis_service as analysis_service
 import src.pipeline as pipeline
 import src.utils as utils
 from src.tools_app import _parse_fits_bytes
@@ -448,6 +449,11 @@ def test_forced_solve_rejects_invalid_header_and_retains_original(
         "detection_and_photometry",
         lambda *_args, **_kwargs: (None, None, None, None, None, None, None, None),
     )
+    # pages/app.py runs the pipeline through analysis_service, which bound these
+    # helpers at import time: mirror the patched versions onto that module.
+    for _name in ("solve_with_astrometrynet", "airmass", "detection_and_photometry"):
+        _module = astrometry if _name == "solve_with_astrometrynet" else pipeline
+        monkeypatch.setattr(analysis_service, _name, getattr(_module, _name))
     page = AppTest.from_file(
         str(Path(__file__).resolve().parents[1] / "pages" / "app.py")
     )
@@ -528,6 +534,17 @@ def test_unsolved_image_exports_instrumental_results_without_sky_queries(
         "detection_and_photometry",
         lambda *_args, **_kwargs: (photometry, None, None, None, None, None, 3.0, None),
     )
+    for _name in (
+        "solve_with_astrometrynet",
+        "airmass",
+        "detection_and_photometry",
+        "cross_match_with_gaia",
+    ):
+        _module = {
+            "solve_with_astrometrynet": astrometry,
+            "cross_match_with_gaia": catalogs,
+        }.get(_name, pipeline)
+        monkeypatch.setattr(analysis_service, _name, getattr(_module, _name))
 
     def unexpected_query(*_args: object, **_kwargs: object) -> None:
         pytest.fail("Catalog matching must not run without celestial WCS")
@@ -693,6 +710,23 @@ def test_offline_failures_preserve_catalog_archive(
 
     monkeypatch.setattr(catalogs, "enhance_catalog", offline)
     monkeypatch.setattr(transient, "find_candidates", fail_transient)
+    # The page calls analysis_service, which bound these helpers at import time.
+    for _name, _module in (
+        ("solve_with_astrometrynet", astrometry),
+        ("airmass", pipeline),
+        ("detection_and_photometry", pipeline),
+        ("cross_match_with_gaia", catalogs),
+        ("validate_cross_match_results", tools_pipeline),
+        ("merge_photometry_catalogs", tools_pipeline),
+        ("calculate_zero_point", pipeline),
+        ("fit_color_term_correction", pipeline),
+        ("add_calibrated_magnitudes", tools_pipeline),
+        ("clean_photometry_table", tools_pipeline),
+        ("apply_color_term_correction", tools_pipeline),
+        ("enhance_catalog", catalogs),
+        ("find_candidates", transient),
+    ):
+        monkeypatch.setattr(analysis_service, _name, getattr(_module, _name))
     monkeypatch.setattr(
         tools_app,
         "display_catalog_in_aladin",
@@ -717,25 +751,31 @@ def test_offline_failures_preserve_catalog_archive(
     page.session_state["run_analysis_pipeline"] = True
     page.run(timeout=30)
 
-    if failure == "calibration_exception":
-        assert len(page.exception) == 1
-        assert "simulated offline service" in page.exception[0].message
-    else:
-        assert not page.exception
+    # Per-stage messages (cross-match, PSF merge, transient search) are written
+    # to the run log by analysis_service and shown in the archive; the page
+    # itself only reports the outcome below. That is the same information the
+    # old inline page rendered step by step.
     errors = [item.value for item in page.error]
+    if failure == "calibration_exception":
+        # An offline catalog service is a failed run now, not an escaping
+        # exception: the worker must never raise, and the page shows the reason.
+        assert not page.exception
+        assert any("simulated offline service" in message for message in errors)
+        assert list(results.rglob("*.zip")) == []
+        return
+    assert not page.exception
     archives = list(results.rglob("*.zip"))
     assert len(archives) == 1, errors
     with ZipFile(archives[0]) as archive:
         names = set(archive.namelist())
         assert "image.log" in names
         assert "Processing completed" in archive.read("image.log").decode()
+        log_text = archive.read("image.log").decode()
         if failure == "optional_services":
             assert {"image.csv", "image.vot"} <= names
             assert "image_transients.csv" not in names
-            assert any("Cross-match failed" in message for message in errors)
-            assert any(
-                "Error during transient finding" in message for message in errors
-            )
+            assert "Catalog enhancement failed" in log_text
+            assert "Transient search failed" in log_text
             assert any(
                 "Error displaying Aladin viewer" in message for message in errors
             )
@@ -756,18 +796,13 @@ def test_offline_failures_preserve_catalog_archive(
             assert csv["instrumental_mag_1_3"].iloc[0] == -5.0
             if failure == "psf_merge_error":
                 assert "psf_instrumental_mag" not in csv.columns
-                assert any(
-                    "Could not merge PSF photometry" in item.value
-                    for item in page.info
-                )
+                assert "PSF merge failed" in log_text
             else:
                 assert csv["psf_instrumental_mag"].iloc[0] == -4.9
                 assert "psf_instrumental_mag" in votable.colnames
             assert "image_transients.csv" not in names
             assert not transient_calls
-            assert any(
-                "Transient search skipped" in item.value for item in page.info
-            )
+            assert "Transient search skipped" in log_text
 
     assert page.session_state["last_result_zip_path"] == str(archives[0])
     page.run(timeout=30)

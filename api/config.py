@@ -32,11 +32,25 @@ FITS_STORAGE_ROOT = Path(
 # Ensure the storage root exists without changing existing permissions
 FITS_STORAGE_ROOT.mkdir(parents=True, exist_ok=True)
 
+# Root folder for result archives; defaults to <parent>/rpp_results, which is
+# where ``src.utils.ensure_output_directory`` already writes. The batch worker
+# and the archive download route both resolve paths against this root.
+RESULTS_ROOT = Path(
+    os.getenv("RPP_RESULTS_ROOT", PARENT_DIR / "rpp_results")
+).resolve()
+
 # SQLite connection string consumed by SQLAlchemy
 SQLALCHEMY_DATABASE_URL = f"sqlite:///{DB_PATH}"
 
 # Maximum accepted size for a single FITS upload (default 500 MB)
 MAX_UPLOAD_BYTES = int(os.getenv("RPP_MAX_UPLOAD_MB", "500")) * 1024 * 1024
+
+# Per-user ceiling on *queued* (not running) images, so one runaway browser
+# session cannot fill the worker's queue for everybody else. Raised for a
+# deployment that accepts bigger batches; never below 1.
+MAX_QUEUED_JOBS_PER_USER = max(
+    1, int(os.getenv("RPP_MAX_QUEUED_JOBS_PER_USER", "50"))
+)
 
 # Browser origins allowed to call the API. Defaults to local development hosts;
 # set RPP_CORS_ORIGINS to a comma-separated list to allow other deployments.
@@ -59,7 +73,9 @@ __all__ = [
     "CORS_ALLOW_ORIGINS",
     "DB_PATH",
     "FITS_STORAGE_ROOT",
+    "MAX_QUEUED_JOBS_PER_USER",
     "MAX_UPLOAD_BYTES",
     "PARENT_DIR",
+    "RESULTS_ROOT",
     "SQLALCHEMY_DATABASE_URL",
 ]

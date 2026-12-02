@@ -1,11 +1,13 @@
 # Standard Library Imports
 import sys
+import io
 import os
 import json
+import zipfile
 import tempfile
 import uuid
 import warnings
-from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 # Third-Party Imports
@@ -15,7 +17,6 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 from astropy.visualization import ZScaleInterval, ImageNormalize
-from astropy.coordinates import SkyCoord
 
 from src.tools_app import (
     initialize_session_state,
@@ -23,19 +24,16 @@ from src.tools_app import (
     load_tutorial_text,
     plot_magnitude_distribution,
     plot_photometry_offsets,
-    get_airmass_inputs_from_header,
     display_catalog_in_aladin,
     display_archived_files_browser,
     provide_download_buttons,
     clear_all_caches,
-    handle_log_messages,
     show_astrocolibri_status,
     show_tns_status,
     warm_tns_catalogue_cache,
     cleanup_temp_files,
     try_gaia_server,
 )
-from src.header_utils import copy_header_or_none
 
 # Local Application Imports
 from src.tools_pipeline import (
@@ -43,14 +41,6 @@ from src.tools_pipeline import (
     PSF_FALLBACK_MESSAGE,
     extract_coordinates,
     extract_pixel_scale,
-    safe_wcs_create,
-    add_calibrated_magnitudes,
-    drop_legacy_magnitude_columns,
-    merge_photometry_catalogs,
-    clean_photometry_table,
-    apply_color_term_correction,
-    format_filter_mismatch_message,
-    validate_cross_match_results,
 )
 from src.utils import (
     FIGURE_SIZES,
@@ -65,29 +55,13 @@ from src.utils import (
     get_pipeline_figure_size,
     write_to_log,
     zip_results_on_exit,
-    save_header_to_txt,
-    save_catalog_files,
-    ensure_source_ids,
-    save_fits_with_wcs,
 )
 from src.db_tracking import record_analysis_result
 
-from src.pipeline import (
-    calculate_zero_point,
-    detection_and_photometry,
-    airmass,
-    fit_color_term_correction,
-    resolve_systematic_floor,
-)
-
-from src.astrometry import solve_with_astrometrynet
-from src.xmatch_catalogs import cross_match_with_gaia, enhance_catalog
+from src.analysis_service import AnalysisParameters, run_analysis
 from src.transient import (
     TRANSIENT_APERTURE_FALLBACK_SOURCE,
     TRANSIENT_MAGNITUDE_SOURCE_META,
-    find_candidates,
-    build_transient_table,
-    plot_astrocolibri_cutouts,
 )
 
 from src.__version__ import version
@@ -123,6 +97,25 @@ def _require_pixel_scale(header):
         "the sidebar (Parameters > Pixel scale override, arcsec/pixel) and run again."
     )
     st.stop()
+
+
+def _band_from_header(header):
+    """Return the calibration band a FITS header names, when the page offers it.
+
+    ``calibration_band_from_header`` resolves the versioned RAPAS names, the
+    ``RAPAS A``/``RAPAS C`` wheel positions and the Johnson-Cousins/SDSS
+    spellings to the catalog field the sidebar lists; it is the same table the
+    batch page uses, so both pages pick the same band for one image. Unknown
+    headers keep the user's current selection.
+    """
+    if header is None:
+        return None
+
+    from src.tools_pipeline import calibration_band_from_header
+
+    band = calibration_band_from_header(header)
+    known_bands = {field for _label, field in GAIA_BANDS}
+    return band if band in known_bands else None
 
 
 def _user_pixel_scale():
@@ -464,7 +457,11 @@ with st.sidebar.expander("⚙️ Parameters", expanded=False):
         "Filter Band",
         options=band_labels,
         index=default_index,
-        help="Filter Magnitude band used for photometric calibration.",
+        help=(
+            "Calibration band. The label names the photometric system: "
+            "R (Johnson-Cousins) and r (SDSS) are different bands, not two "
+            "spellings of the same one."
+        ),
     )
 
     # Store the actual catalog field name (second element) in session state
@@ -657,6 +654,18 @@ else:
         st.session_state.pop("preview_header", None)
         science_file = None
 
+# Preselect the calibration band from the uploaded header, once per upload.
+# The sidebar parameters are rendered before the uploader in this script, so
+# the choice is written to session state and the page reruns once to show it.
+if science_file is not None and st.session_state.get("preview_header") is not None:
+    upload_identity = st.session_state.get("uploaded_temp_path")
+    if st.session_state.get("band_header_source") != upload_identity:
+        st.session_state["band_header_source"] = upload_identity
+        header_band = _band_from_header(st.session_state["preview_header"])
+        if header_band is not None:
+            st.session_state.analysis_parameters["filter_band"] = header_band
+            st.rerun()
+
 science_file_path = None
 
 # Add button to start the analysis (appears right after image upload)
@@ -768,1450 +777,600 @@ if _run_analysis_now:
     st.session_state["log_summary_written"] = False
     st.session_state["last_saved_log_content"] = None
 
+def _append_to_archive(zip_path, paths):
+    """Add figures produced after the run to its archive, then remove them.
+
+    ``run_analysis`` builds and moves the ZIP before the page can draw the
+    diagnostic figures, so they are appended here; the archive stays the single
+    result artifact and the session directory is left clean.
+    """
+    if not zip_path or not Path(zip_path).is_file():
+        return
+    try:
+        with zipfile.ZipFile(zip_path, "a") as archive:
+            for path in paths:
+                path = Path(path)
+                if path.is_file():
+                    archive.write(path, arcname=path.name)
+                    path.unlink()
+    except Exception as exc:
+        print(f"Warning: could not append to the result archive: {exc}")
+
+
+def _show_archived_match_cutouts(zip_path, base_filename):
+    """Display the science/template cutout PNGs stored in the result archive.
+
+    ``run_analysis`` renders the Astro-Colibri and TNS cutouts headlessly and
+    packs them into the ZIP before the page sees it, so the interactive view
+    reuses those images instead of querying the survey services again.
+    """
+    if not zip_path or not Path(zip_path).is_file():
+        return
+    try:
+        with zipfile.ZipFile(zip_path) as archive:
+            names = sorted(
+                name
+                for name in archive.namelist()
+                if name.startswith(f"{base_filename}_")
+                and ("_astrocolibri_" in name or "_tns_" in name)
+                and name.lower().endswith(".png")
+            )
+            if not names:
+                return
+            st.subheader("Match Cutouts (science + catalogue template)")
+            for name in names:
+                st.image(
+                    archive.read(name),
+                    caption=Path(name).name,
+                    use_container_width=True,
+                )
+    except Exception as exc:
+        st.info(f"Could not read the match cutouts from the archive: {exc}")
+
+
+def _read_result_csv(output_dir, zip_path, names):
+    """Read one result table, from the session directory or the archive.
+
+    ``run_analysis`` zips the session directory at the end of a run and removes
+    the loose files, so after a run the tables live in the ZIP the user
+    downloads; the directory is only checked first for a partial re-run.
+    """
+    for name in names:
+        path = Path(output_dir) / name
+        if path.is_file():
+            try:
+                return pd.read_csv(path)
+            except Exception:
+                return None
+    if zip_path is None or not Path(zip_path).is_file():
+        return None
+    try:
+        with zipfile.ZipFile(zip_path) as archive:
+            for member in archive.namelist():
+                if any(member.endswith(name) for name in names):
+                    return pd.read_csv(io.BytesIO(archive.read(member)))
+    except Exception:
+        return None
+    return None
+
+
+def _read_catalog_table(output_dir, base_filename, zip_path=None):
+    """Return the catalog ``run_analysis`` exported, calibrated when possible.
+
+    ``save_catalog_files`` writes ``<base>.csv`` for a calibrated run and
+    ``<base>_instrumental_catalog.csv`` when only instrumental magnitudes could
+    be produced; the calibrated file wins when both exist.
+    """
+    return _read_result_csv(
+        output_dir,
+        zip_path,
+        (
+            f"{base_filename}.csv",
+            f"{base_filename}_instrumental_catalog.csv",
+        ),
+    )
+
+
+def _read_transient_table(output_dir, base_filename, zip_path=None):
+    """Return the transient candidates CSV, when the run produced one."""
+    return _read_result_csv(
+        output_dir, zip_path, (f"{base_filename}_transients.csv",)
+    )
+
+
+def _manual_coordinates(header):
+    """Ask for RA/DEC when the header carries none.
+
+    Returns ``(None, None)`` when the user left the fields empty or entered
+    something invalid, which lets the run continue and export instrumental
+    photometry instead of stopping on a header problem.
+    """
+    st.info(
+        "Target coordinates (RA/DEC) not found in the FITS header. Enter them "
+        "for catalog calibration, or leave them empty for instrumental "
+        "photometry only."
+    )
+    default_ra = str(header.get("CRVAL1", "")) if header is not None else ""
+    default_dec = str(header.get("CRVAL2", "")) if header is not None else ""
+
+    coord_col1, coord_col2 = st.columns(2)
+    with coord_col1:
+        manual_ra = st.text_input(
+            "Right Ascension (degrees)",
+            value=st.session_state.get("manual_ra") or default_ra,
+            help="Enter RA in decimal degrees (0-360)",
+            key="ra_input",
+        )
+    with coord_col2:
+        manual_dec = st.text_input(
+            "Declination (degrees)",
+            value=st.session_state.get("manual_dec") or default_dec,
+            help="Enter DEC in decimal degrees (-90 to +90)",
+            key="dec_input",
+        )
+
+    st.session_state["manual_ra"] = manual_ra
+    st.session_state["manual_dec"] = manual_dec
+    if not manual_ra or not manual_dec:
+        st.info("No coordinates: the catalog will contain instrumental magnitudes.")
+        return None, None
+
+    try:
+        ra_val = float(manual_ra)
+        dec_val = float(manual_dec)
+    except ValueError:
+        st.error("RA and DEC must be valid numbers")
+        return None, None
+    if not (0 <= ra_val < 360) or not (-90 <= dec_val <= 90):
+        st.error("RA must be between 0 and 360 degrees and DEC between -90 and +90")
+        return None, None
+    return ra_val, dec_val
+
+
+def _run_log_text(output_dir, base_filename):
+    """Read back the log ``run_analysis`` persisted for this run."""
+    path = Path(output_dir) / f"{base_filename}.log"
+    if not path.is_file():
+        return ""
+    try:
+        return path.read_text(encoding="utf-8")
+    except Exception:
+        return ""
+
+
+def _band_label(filter_band):
+    """Readable name of a calibration band, for the results table."""
+    for label, field in GAIA_BANDS:
+        if field == filter_band:
+            return label
+    return str(filter_band) if filter_band else "Unknown"
+
+
+def _summary_rows(summary, filter_band=None):
+    """Turn the run summary into the two-column table shown after a run.
+
+    The calibration band sits next to the zero point because the same image
+    has a different zero point in Johnson-Cousins R and in SDSS r.
+    """
+    return [
+        ("Calibration band", _band_label(filter_band)),
+        ("Detected sources", summary.get("n_detected")),
+        ("Catalog sources", summary.get("n_sources")),
+        ("Zero point", summary.get("zero_point")),
+        ("Zero point std", summary.get("zero_point_std")),
+        ("Airmass", summary.get("airmass")),
+        ("Pixel scale (arcsec/px)", summary.get("pixel_scale_arcsec")),
+        ("FWHM (pixels)", summary.get("mean_fwhm_pixel")),
+        ("Elapsed (s)", summary.get("elapsed_seconds")),
+    ]
+
+
 if _run_analysis_now:
     if science_file_path is None:
         st.error("The staged FITS file path is unavailable. Analysis stopped.")
         st.stop()
+
+    # ------------------------------------------------------------------
+    # Image preview and statistics: rendered from the uploaded file, so it is
+    # independent of the analysis path below.
+    # ------------------------------------------------------------------
     with st.spinner("Loading FITS data..."):
         raw_data, science_header = load_fits_data(science_file)
         science_data = raw_data
 
     if science_data is None or science_header is None:
         st.error("The FITS image or its header could not be loaded. Analysis stopped.")
-        write_to_log(st.session_state.log_buffer, "FITS loading failed", level="ERROR")
         st.stop()
 
-    if science_data is not None and science_header is not None:
-        write_to_log(
-            st.session_state.log_buffer, f"Loaded FITS file: {science_file.name}"
-        )
-
-    # Extract filter from header with multiple possible keywords
-    filter_raw = None
-    for filter_key in ["FILTER", "FILTERS", "FLT", "FILTER1", "FILTRE", "INSFLNAM"]:
-        if filter_key in science_header:
-            filter_raw = str(science_header[filter_key]).strip().upper()
-            break
-
-    if filter_raw is None:
-        filter_raw = "Unknown"
-
-    # Map the raw filter name to standardized GAIA band using GAIA_BANDS.
-    # Drop separators and case so the versioned band labels match the header
-    # whether it is written "RAPAS_G", "RAPAS G", "RAPAS-G" or "RAPASG".
-    def _normalize_filter_name(name):
-        compact = str(name).strip().lower()
-        return compact.replace(" ", "").replace("_", "").replace("-", "")
-
-    gaia_band_dict = {
-        _normalize_filter_name(label): field for label, field in GAIA_BANDS
-    }
-    filter_mapped = gaia_band_dict.get(_normalize_filter_name(filter_raw), filter_raw)
-
-    # Get the current selected filter band from analysis parameters
-    selected_filter = st.session_state.analysis_parameters["filter_band"]
-
-    # Check if they match (comparing the mapped value)
-    if filter_mapped != selected_filter and filter_raw != "Unknown":
-        st.caption(format_filter_mismatch_message(filter_raw, filter_mapped))
-        write_to_log(
-            st.session_state.log_buffer,
-            f"Filter matched : Header={filter_raw} (→{filter_mapped}), Selected={selected_filter}",
-            level="INFO",
-        )
-    else:
-        write_to_log(
-            st.session_state.log_buffer,
-            f"Filter from header: {filter_raw} (→{filter_mapped})",
-        )
-
-    # Test WCS creation with better error handling
-    wcs_obj, wcs_error, log_messages = safe_wcs_create(science_header)
-    handle_log_messages(log_messages)
-    # Initialize force_plate_solve as False by default
-    force_plate_solve = st.session_state.analysis_parameters.get(
-        "astrometry_check", False
-    )
-
-    # Initialize use_astrometry to track if we ran plate solving
-    use_astrometry = False
-
-    proceed_without_wcs = False
-    original_wcs = wcs_obj
-    if wcs_obj is None:
-        st.info(f"No valid WCS found : {wcs_error}")
-        st.write("Attempt plate solving...")
-        use_astrometry = True
-    else:
-        st.success("Valid WCS found.")
-
-        if force_plate_solve:
-            write_to_log(
-                st.session_state["log_buffer"],
-                "Astrometry check enabled - will re-solve astrometry",
-            )
-            use_astrometry = True
-            wcs_obj = None  # Reset to trigger plate solving
-        else:
-            log_buffer = st.session_state["log_buffer"]
-            write_to_log(log_buffer, "Valid WCS found in header")
-            proceed_without_wcs = False
-            use_astrometry = False
-
-    # Handle plate solving
-    if use_astrometry:
-        use_astrometry = True
-        if use_astrometry:
-            plate_solve_reason = (
-                "forced by user" if force_plate_solve else "no valid WCS found"
-            )
-            with st.spinner("Running astrometry check and plate solving..."):
-                original_science_header = science_header
-                solved_wcs, solved_header, log_messages, error = (
-                    solve_with_astrometrynet(science_file_path)
-                )
-                # Surface the solver diagnostics (time budget, hints) as info.
-                handle_log_messages(log_messages, show_info=True)
-                if error:
-                    st.error(error)
-
-                wcs_obj = None
-                if solved_wcs is not None and solved_header is not None and not error:
-                    wcs_obj, solved_error, solved_messages = safe_wcs_create(
-                        solved_header
-                    )
-                    handle_log_messages(solved_messages)
-                    if wcs_obj is None:
-                        st.error(
-                            f"Plate solving returned an invalid WCS: {solved_error}"
-                        )
-
-                solution_accepted = wcs_obj is not None
-                if not solution_accepted:
-                    if force_plate_solve and original_wcs is not None:
-                        science_header = original_science_header
-                        wcs_obj = original_wcs
-                        use_astrometry = False
-                        st.info(
-                            "Plate solving failed; using the original valid WCS."
-                        )
-                    else:
-                        st.error("Plate solving failed. No WCS solution was returned.")
-                        proceed_without_wcs = True
-                else:
-                    science_header = solved_header
-                    st.session_state["calibrated_header"] = science_header
-                    st.session_state["wcs_obj"] = wcs_obj
-
-                log_buffer = st.session_state["log_buffer"]
-
-                if solution_accepted:
-                    solve_type = "Plate-solve" if force_plate_solve else "Initial solve"
-                    st.success(f"{solve_type} successful")
-                    write_to_log(
-                        log_buffer, f"Astrometry check completed ({plate_solve_reason})"
-                    )
-
-                    wcs_header_filename = (
-                        f"{st.session_state['base_filename']}_wcs_header"
-                    )
-                    wcs_header_file_path = save_header_to_txt(
-                        science_header, wcs_header_filename, output_dir
-                    )
-                    if wcs_header_file_path:
-                        st.success("Updated WCS header saved")
-
-                    # Save the FITS file with updated WCS header
-                    wcs_fits_path, wcs_fits_error, stored_fits_filename = (
-                        save_fits_with_wcs(
-                            science_file_path,
-                            science_header,
-                            output_dir,
-                            filename_suffix="_wcs",
-                            also_save_to_data_dir=True,
-                            original_filename=science_file.name,
-                            username=st.session_state.get("username", "anonymous"),
-                            user_id=user_id,
-                        )
-                    )
-                    if wcs_fits_path:
-                        st.success("WCS-solved FITS saved ")
-                        write_to_log(
-                            log_buffer, f"WCS-solved FITS saved to {wcs_fits_path}"
-                        )
-                        st.session_state["stored_fits_filename"] = stored_fits_filename
-                        st.session_state["has_wcs"] = True
-                        if stored_fits_filename is None:
-                            st.info(
-                                "The private WCS FITS copy could not be saved; "
-                                "see the server log for details."
-                            )
-                    elif wcs_fits_error:
-                        st.info(f"Could not save WCS FITS: {wcs_fits_error}")
-                        write_to_log(
-                            log_buffer, f"Warning: {wcs_fits_error}", level="WARNING"
-                        )
-
-                    # Re-extract pixel scale and recalculate seeing with updated header
-                    pixel_size_arcsec, pixel_scale_source = extract_pixel_scale(
-                        science_header
-                    )
-
-                    # If pixel scale extraction failed, calculate from WCS object
-                    if pixel_size_arcsec == 0 or not np.isfinite(pixel_size_arcsec):
-                        try:
-                            from stdpipe import astrometry
-
-                            pixel_size_arcsec = (
-                                astrometry.get_pixscale(wcs=wcs_obj) * 3600
-                            )
-                            pixel_scale_source = "WCS calculation"
-                            write_to_log(
-                                log_buffer,
-                                f"Calculated pixel scale from WCS: {pixel_size_arcsec:.3f} arcsec/pixel",
-                            )
-                        except Exception as e:
-                            write_to_log(
-                                log_buffer,
-                                f"ERROR: Could not calculate pixel scale: {e}",
-                                level="ERROR",
-                            )
-                            pixel_size_arcsec = _user_pixel_scale()
-                            if pixel_size_arcsec is None:
-                                st.error(
-                                    "Pixel scale could not be determined. Enter it in "
-                                    "the sidebar (Parameters > Pixel scale override) "
-                                    "and run again."
-                                )
-                                st.stop()
-                            pixel_scale_source = "user-provided"
-
-                    seeing = st.session_state.analysis_parameters["seeing"]
-                    mean_fwhm_pixel = seeing / pixel_size_arcsec
-
-                    # Update session state with the new values
-                    st.session_state["pixel_size_arcsec"] = pixel_size_arcsec
-                    st.session_state["mean_fwhm_pixel"] = mean_fwhm_pixel
-
-                    write_to_log(
-                        log_buffer,
-                        f"Updated pixel scale: {pixel_size_arcsec:.2f} arcsec/pixel ({pixel_scale_source})",
-                    )
-                    write_to_log(
-                        log_buffer,
-                        f"Updated seeing FWHM: {seeing:.2f} arcsec ({mean_fwhm_pixel:.2f} pixels)",
-                    )
-                elif wcs_obj is None:
-                    st.error("Plate solving failed")
-                    write_to_log(
-                        log_buffer,
-                        "Failed",
-                        level="ERROR",
-                    )
-                    proceed_without_wcs = True
-
-    # Store whether we're proceeding without WCS
-    st.session_state["proceed_without_wcs"] = proceed_without_wcs
-    if not proceed_without_wcs and wcs_obj is not None:
-        st.session_state["calibrated_header"] = science_header
-        st.session_state["wcs_obj"] = wcs_obj
-    if proceed_without_wcs:
-        st.info(
-            "Proceeding without valid WCS - photometry will be limited to instrumental magnitudes"
-        )
-    elif not use_astrometry:
-        # Extract pixel scale from existing header only if we didn't run plate solving
-        # (plate solving already updated these values in session state)
-        pixel_size_arcsec, pixel_scale_source = _require_pixel_scale(science_header)
-        seeing = st.session_state.analysis_parameters["seeing"]
-        mean_fwhm_pixel = seeing / pixel_size_arcsec
-
-        # Update session state with the calculated values
-        st.session_state["pixel_size_arcsec"] = pixel_size_arcsec
-        st.session_state["mean_fwhm_pixel"] = mean_fwhm_pixel
-
-    if science_header is not None:
-        log_buffer = st.session_state["log_buffer"]
-
-        timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
-
-        header_filename = f"{st.session_state['base_filename']}_header"
-        header_file_path = os.path.join(output_dir, f"{header_filename}.txt")
-
-        header_file = save_header_to_txt(science_header, header_filename, output_dir)
-        if header_file:
-            write_to_log(log_buffer, f"Saved header to {header_file}")
-
     log_buffer = st.session_state["log_buffer"]
-    write_to_log(log_buffer, f"Loaded Image: {science_file.name}")
+    write_to_log(log_buffer, f"Loaded FITS file: {science_file.name}")
 
-    if science_data is not None:
-        st.header("Image", anchor="science-image")
+    st.header("Image", anchor="science-image")
+    try:
+        fig, (ax1, ax2) = plt.subplots(
+            1,
+            2,
+            figsize=get_pipeline_figure_size(FIGURE_SIZES["medium"]),
+        )
+
+        ax1.set_title("ZScale Visualization")
         try:
-            # Create a side-by-side plot using matplotlib subplots
-            fig, (ax1, ax2) = plt.subplots(
-                1,
-                2,
-                figsize=get_pipeline_figure_size(FIGURE_SIZES["medium"]),
+            norm = ImageNormalize(science_data, interval=ZScaleInterval())
+            im1 = ax1.imshow(science_data, norm=norm, origin="lower", cmap="viridis")
+        except Exception as norm_error:
+            st.info(
+                f"ZScale normalization failed: {norm_error}. Using simple normalization."
             )
+            vmin, vmax = np.percentile(science_data, [1, 99])
+            im1 = ax1.imshow(
+                science_data, vmin=vmin, vmax=vmax, origin="lower", cmap="viridis"
+            )
+        fig.colorbar(im1, ax=ax1, label="Pixel Value")
+        ax1.axis("off")
 
-            ax1.set_title("ZScale Visualization")
-            try:
-                norm = ImageNormalize(science_data, interval=ZScaleInterval())
-                im1 = ax1.imshow(
-                    science_data, norm=norm, origin="lower", cmap="viridis"
+        ax2.set_title("Histogram Equalization")
+        try:
+            data_finite = science_data[np.isfinite(science_data)]
+            if len(data_finite) > 0:
+                vmin, vmax = np.percentile(data_finite, [0.5, 99.5])
+                data_scaled = np.clip(science_data, vmin, vmax)
+                data_scaled = (data_scaled - vmin) / (
+                    vmax - vmin if vmax > vmin else 1.0
                 )
-            except Exception as norm_error:
-                st.info(
-                    f"ZScale normalization failed: {norm_error}. Using simple normalization."
-                )
-                vmin, vmax = np.percentile(science_data, [1, 99])
-                im1 = ax1.imshow(
-                    science_data, vmin=vmin, vmax=vmax, origin="lower", cmap="viridis"
-                )
-            fig.colorbar(im1, ax=ax1, label="Pixel Value")
-            ax1.axis("off")
+                im2 = ax2.imshow(data_scaled, origin="lower", cmap="viridis")
+                fig.colorbar(im2, ax=ax2, label="Normalized Value")
+                ax2.axis("off")
 
-            # Histogram Equalization
-            ax2.set_title("Histogram Equalization")
-            try:
-                data_finite = science_data[np.isfinite(science_data)]
-                if len(data_finite) > 0:
-                    vmin, vmax = np.percentile(data_finite, [0.5, 99.5])
-                    data_scaled = np.clip(science_data, vmin, vmax)
-                    data_scaled = (data_scaled - vmin) / (
-                        vmax - vmin if vmax > vmin else 1.0
-                    )
-                    im2 = ax2.imshow(data_scaled, origin="lower", cmap="viridis")
-                    fig.colorbar(im2, ax=ax2, label="Normalized Value")
-                    ax2.axis("off")
-
-                    ax_inset = fig.add_axes([0.65, 0.15, 0.15, 0.25])
-                    ax_inset.hist(
-                        data_scaled.flatten(), bins=50, color="skyblue", alpha=0.8
-                    )
-                    ax_inset.set_title("Pixel Distribution", fontsize=8)
-                    ax_inset.tick_params(axis="both", which="major", labelsize=6)
-                else:
-                    st.info(
-                        "No finite values in image data for histogram equalization"
-                    )
-            except Exception as hist_error:
-                st.info(f"Histogram equalization failed: {hist_error}")
-
-            fig.suptitle(f"{science_file.name}")
-            st.pyplot(fig)
-
-            timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
-            image_filename = f"{st.session_state['base_filename']}_image.png"
-            image_path = os.path.join(output_dir, image_filename)
-
-            try:
-                fig.savefig(image_path, dpi=120, bbox_inches="tight")
-                write_to_log(log_buffer, "Saved image plot")
-            except Exception as save_error:
-                write_to_log(
-                    log_buffer,
-                    f"Failed to save image plot: {str(save_error)}",
-                    level="ERROR",
-                )
-                st.error(f"Error saving image: {str(save_error)}")
-
-            plt.close(fig)
-
-        except Exception as e:
-            st.error(f"Error displaying image: {str(e)}")
-            st.exception(e)
-
-        with st.expander("Image Header"):
-            if science_header:
-                st.text(repr(science_header))
             else:
-                st.info("No header information available for Image.")
+                st.info("No finite values in image data for histogram equalization")
+        except Exception as hist_error:
+            st.info(f"Histogram equalization failed: {hist_error}")
 
-    st.subheader("Statistics")
-    if science_data is not None:
-        st.write(
-            "Mean: ",
-            f"{np.mean(science_data):.2f}",
-        )
-        st.write("Median: ", f"{np.median(science_data):.2f}")
-        st.write("Rms: ", f"{np.std(science_data):.3f}")
-        st.write("Min: ", f"{np.min(science_data):.2f}")
-        st.write("Max: ", f"{np.max(science_data):.2f}")
+        fig.suptitle(f"{science_file.name}")
+        st.pyplot(fig)
 
-        # Write statistics to log
-        write_to_log(log_buffer, "Image Statistics", level="INFO")
-        write_to_log(log_buffer, f"Mean: {np.mean(science_data):.2f}")
-        write_to_log(log_buffer, f"Median: {np.median(science_data):.2f}")
-        write_to_log(log_buffer, f"RMS: {np.std(science_data):.3f}")
-        write_to_log(log_buffer, f"Min: {np.min(science_data):.2f}")
-        write_to_log(log_buffer, f"Max: {np.max(science_data):.2f}")
-
-        # Use updated header if available, otherwise use original
-        header_for_stats = st.session_state.get("calibrated_header", science_header)
-
-        if (
-            "pixel_size_arcsec" in st.session_state
-            and "mean_fwhm_pixel" in st.session_state
-        ):
-            pixel_size_arcsec = st.session_state["pixel_size_arcsec"]
-            mean_fwhm_pixel = st.session_state["mean_fwhm_pixel"]
-            pixel_scale_source = "session_state"
-        else:
-            pixel_size_arcsec, pixel_scale_source = _require_pixel_scale(
-                header_for_stats
+        image_filename = f"{st.session_state['base_filename']}_image.png"
+        try:
+            fig.savefig(
+                os.path.join(output_dir, image_filename),
+                dpi=120,
+                bbox_inches="tight",
             )
-            seeing = st.session_state.analysis_parameters["seeing"]
-            mean_fwhm_pixel = seeing / pixel_size_arcsec
-
-            st.session_state["pixel_size_arcsec"] = pixel_size_arcsec
-            st.session_state["mean_fwhm_pixel"] = mean_fwhm_pixel
-
-        st.write(
-            "Mean Pixel Scale (arcsec): ",
-            f"{pixel_size_arcsec:.2f}",
-        )
-        write_to_log(
-            log_buffer,
-            f"Final pixel scale: {pixel_size_arcsec:.2f} arcsec/pixel ({pixel_scale_source})",
-        )
-        seeing = st.session_state.analysis_parameters["seeing"]
-        st.write("Estimated FWHM (pixels): ", f"{mean_fwhm_pixel:.2f}")
-        write_to_log(
-            log_buffer,
-            f"Final Estimated FWHM: {seeing:.2f} arcsec ({mean_fwhm_pixel:.2f} pixels)",
-        )
-
-        if wcs_obj is not None:
-            center = wcs_obj.pixel_to_world(
-                (science_data.shape[1] - 1) / 2, (science_data.shape[0] - 1) / 2
-            )
-            if not isinstance(center, SkyCoord):
-                raise ValueError("Celestial WCS did not return sky coordinates")
-            center = center.icrs
-            ra_val, dec_val = float(center.ra.degree), float(center.dec.degree)
-            coord_source = "WCS image center"
-        else:
-            ra_val, dec_val, coord_source = extract_coordinates(science_header)
-        if ra_val is not None and dec_val is not None:
-            import astropy.units as u
-
-            coord = SkyCoord(ra=ra_val, dec=dec_val, unit="deg")
-            ra_sex = coord.ra.to_string(unit=u.hour, sep=":", precision=2, pad=True)
-            dec_sex = coord.dec.to_string(
-                sep=":", precision=1, alwayssign=True, pad=True
-            )
-            st.write(
-                f"RA={round(ra_val, 4)}° ({ra_sex})\n"
-                f"DEC={round(dec_val, 4)}° ({dec_sex})"
-            )
+            write_to_log(log_buffer, "Saved image plot")
+        except Exception as save_error:
             write_to_log(
                 log_buffer,
-                f"Target coordinates: RA={ra_val}° ({ra_sex}), DEC={dec_val}° ({dec_sex}) ({coord_source})",
+                f"Failed to save image plot: {str(save_error)}",
+                level="ERROR",
             )
-            ra_missing = dec_missing = False
-        else:
-            st.info(f"Coordinate issue: {coord_source}")
-            write_to_log(
-                log_buffer, f"Coordinate issue: {coord_source}", level="WARNING"
-            )
-            ra_missing = dec_missing = True
+            st.error(f"Error saving image: {str(save_error)}")
 
-        if "manual_ra" not in st.session_state:
-            st.session_state["manual_ra"] = ""
-        if "manual_dec" not in st.session_state:
-            st.session_state["manual_dec"] = ""
+        plt.close(fig)
+    except Exception as e:
+        st.error(f"Error displaying image: {str(e)}")
+        st.exception(e)
 
-        if ra_missing or dec_missing:
-            st.info(
-                "Target coordinates (RA/DEC) not found in FITS header. Please enter them manually:"
-            )
+    with st.expander("Image Header"):
+        st.text(repr(science_header))
 
-            coord_col1, coord_col2 = st.columns(2)
+    st.subheader("Statistics")
+    st.write("Mean: ", f"{np.mean(science_data):.2f}")
+    st.write("Median: ", f"{np.median(science_data):.2f}")
+    st.write("Rms: ", f"{np.std(science_data):.3f}")
+    st.write("Min: ", f"{np.min(science_data):.2f}")
+    st.write("Max: ", f"{np.max(science_data):.2f}")
+    write_to_log(log_buffer, "Image Statistics", level="INFO")
+    write_to_log(log_buffer, f"Mean: {np.mean(science_data):.2f}")
+    write_to_log(log_buffer, f"Median: {np.median(science_data):.2f}")
+    write_to_log(log_buffer, f"RMS: {np.std(science_data):.3f}")
+    write_to_log(log_buffer, f"Min: {np.min(science_data):.2f}")
+    write_to_log(log_buffer, f"Max: {np.max(science_data):.2f}")
 
-            with coord_col1:
-                default_ra = st.session_state["manual_ra"]
-                if (
-                    not default_ra
-                    and science_header is not None
-                    and "NAXIS1" in science_header
-                    and "CRPIX1" in science_header
-                    and "CD1_1" in science_header
-                ):
-                    default_ra = str(science_header.get("CRVAL1", ""))
-
-                manual_ra = st.text_input(
-                    "Right Ascension (degrees)",
-                    value=default_ra,
-                    help="Enter RA in decimal degrees (0-360)",
-                    key="ra_input",
-                )
-                st.session_state["manual_ra"] = manual_ra
-
-            with coord_col2:
-                default_dec = st.session_state["manual_dec"]
-                if (
-                    not default_dec
-                    and science_header is not None
-                    and "NAXIS2" in science_header
-                    and "CRPIX2" in science_header
-                    and "CD2_2" in science_header
-                ):
-                    default_dec = str(science_header.get("CRVAL2", ""))
-
-                manual_dec = st.text_input(
-                    "Declination (degrees)",
-                    value=default_dec,
-                    help="Enter DEC in decimal degrees (-90 to +90)",
-                    key="dec_input",
-                )
-                st.session_state["manual_dec"] = manual_dec
-
-            if manual_ra and manual_dec:
-                try:
-                    ra_val = float(manual_ra)
-                    dec_val = float(manual_dec)
-
-                    if not (0 <= ra_val < 360):
-                        st.error("RA must be between 0 and 360 degrees")
-                    elif not (-90 <= dec_val <= 90):
-                        st.error("DEC must be between -90 and +90 degrees")
-                    else:
-                        if science_header is not None:
-                            science_header["RA"] = ra_val
-                            science_header["DEC"] = dec_val
-
-                        st.session_state["valid_ra"] = ra_val
-                        st.session_state["valid_dec"] = dec_val
-
-                        st.success(
-                            f"Using manual coordinates: RA={ra_val}°, DEC={dec_val}°"
-                        )
-                except ValueError:
-                    st.error("RA and DEC must be valid numbers")
-            else:
-                st.info("Please enter both RA and DEC coordinates")
-        else:
-            st.session_state["valid_ra"] = ra_val
-            st.session_state["valid_dec"] = dec_val
-
-        if (
-            "valid_ra" in st.session_state
-            and "valid_dec" in st.session_state
-            and science_header is not None
-        ):
-            science_header["RA"] = st.session_state["valid_ra"]
-            science_header["DEC"] = st.session_state["valid_dec"]
-
-        observatory_data, missing_airmass_fields = (
-            get_airmass_inputs_from_header(science_header)
+    # ------------------------------------------------------------------
+    # One code path: the browser and the queue both call run_analysis().
+    # ------------------------------------------------------------------
+    try:
+        analysis_parameters = AnalysisParameters.from_session_state(
+            st.session_state.analysis_parameters,
+            colibri_api_key=st.session_state.get("colibri_api_key") or "",
         )
-        airmass_result: float | str
-        if missing_airmass_fields:
-            missing_fields = ", ".join(missing_airmass_fields)
-            warning = (
-                "Airmass unavailable; missing required FITS header fields: "
-                f"{missing_fields}. Continuing with airmass marked N/A."
+    except ValueError as exc:
+        st.error(f"Invalid analysis parameters: {exc}")
+        st.stop()
+
+    header_ra, header_dec, _coord_source = extract_coordinates(science_header)
+    if header_ra is None or header_dec is None:
+        header_ra, header_dec = _manual_coordinates(science_header)
+    if header_ra is not None and header_dec is not None:
+        analysis_parameters = analysis_parameters.model_copy(
+            update={"ra_override": float(header_ra), "dec_override": float(header_dec)}
+        )
+
+    progress_bar = st.progress(0, text="Starting analysis...")
+    step_caption = st.empty()
+
+    def _report(step, percent):
+        position = int(percent or 0)
+        label = str(step).replace("-", " ").replace("_", " ").capitalize()
+        progress_bar.progress(position, text=f"{label} ({position}%)")
+        step_caption.caption(f"Step: {label}")
+
+    # The science helpers still call st.* themselves (figures, INFO/SUCCESS
+    # boxes); a collapsed status box keeps those diagnostics available without
+    # pushing the catalogue off the screen.
+    with st.status("Running the analysis pipeline...", expanded=False) as run_status:
+        result = run_analysis(
+            science_file_path,
+            analysis_parameters,
+            output_dir,
+            user_id=user_id,
+            original_filename=science_file.name,
+            username=st.session_state.get("username", "anonymous"),
+            reporter=_report,
+            archive_dir=archive_dir,
+        )
+        run_status.update(
+            label="Analysis finished" if result.succeeded else "Analysis failed",
+            state="complete" if result.succeeded else "error",
+            expanded=False,
+        )
+    progress_bar.empty()
+    step_caption.empty()
+
+    summary = result.summary or {}
+    base_filename = st.session_state["base_filename"]
+    result_zip = str(result.zip_path) if result.zip_path is not None else None
+
+    # The service writes its own log next to the results; reuse it so the
+    # session log and the archived log stay identical.
+    run_log = _run_log_text(output_dir, base_filename)
+    if run_log:
+        log_buffer = initialize_log(science_file.name)
+        log_buffer.write(run_log)
+        st.session_state["log_buffer"] = log_buffer
+
+    st.session_state["has_wcs"] = bool(summary.get("has_wcs"))
+    st.session_state["calibrated_header"] = (
+        result.header if result.header is not None else science_header
+    )
+    st.session_state["proceed_without_wcs"] = not bool(summary.get("has_wcs"))
+    st.session_state["stored_fits_filename"] = result.wcs_fits_relpath
+    st.session_state["pixel_size_arcsec"] = summary.get("pixel_scale_arcsec")
+    st.session_state["mean_fwhm_pixel"] = summary.get("mean_fwhm_pixel")
+    st.session_state["last_result_zip_path"] = result_zip
+
+    astrometry = summary.get("astrometry") or {}
+    if result.astrometry_notes:
+        # Solver diagnostics, one box instead of one per line.
+        st.info("\n\n".join(result.astrometry_notes))
+    if astrometry.get("invalid_solution"):
+        st.error(
+            "Plate solving returned an invalid WCS: "
+            f"{astrometry.get('error') or 'no usable solution'}"
+        )
+    if astrometry.get("fallback_to_original_wcs"):
+        st.info("Plate solving failed; using the original valid WCS.")
+
+    if not result.succeeded:
+        st.error(result.error or "The analysis failed.")
+        st.info(
+            "No catalog was produced. Check the log in the archive, adjust the "
+            "parameters and run again."
+        )
+    else:
+        if summary.get("airmass") == "N/A":
+            st.warning(
+                "Airmass unavailable from the FITS header; the calibration "
+                "continues with airmass N/A."
             )
-            st.warning(warning)
-            write_to_log(log_buffer, warning, level="WARNING")
-            air = 0.0
-            airmass_result = "N/A"
-        else:
-            try:
-                air = airmass(science_header, observatory=observatory_data)
-                if air > 0.0:
-                    airmass_result = air
-                    st.write(f"Airmass : {air:.2f}")
-                else:
-                    warning = (
-                        "Airmass could not be calculated from the FITS header. "
-                        "Continuing with airmass marked N/A."
-                    )
-                    st.warning(warning)
-                    write_to_log(log_buffer, warning, level="WARNING")
-                    air = 0.0
-                    airmass_result = "N/A"
-            except Exception as exc:
-                warning = (
-                    f"Airmass calculation failed ({exc}). "
-                    "Continuing with airmass marked N/A."
-                )
-                st.warning(warning)
-                write_to_log(log_buffer, warning, level="WARNING")
-                air = 0.0
-                airmass_result = "N/A"
-
-        image_to_process = science_data
-        header_to_process = copy_header_or_none(science_header)
-
-        # Ensure RA/DEC are in the header for catalog queries
-        if header_to_process is not None and (
-            "RA" not in header_to_process or "DEC" not in header_to_process
-        ):
-            # Try to get from session state (validated coordinates)
-            if "valid_ra" in st.session_state and "valid_dec" in st.session_state:
-                header_to_process["RA"] = st.session_state["valid_ra"]
-                header_to_process["DEC"] = st.session_state["valid_dec"]
-                write_to_log(
-                    log_buffer,
-                    f"Set header RA/DEC from validated coordinates: RA={header_to_process['RA']:.4f}°, DEC={header_to_process['DEC']:.4f}°",
-                )
-            # Fallback to CRVAL1/CRVAL2 if available
-            elif "CRVAL1" in header_to_process and "CRVAL2" in header_to_process:
-                header_to_process["RA"] = header_to_process["CRVAL1"]
-                header_to_process["DEC"] = header_to_process["CRVAL2"]
-                write_to_log(
-                    log_buffer,
-                    f"Set header RA/DEC from CRVAL: RA={header_to_process['RA']:.4f}°, DEC={header_to_process['DEC']:.4f}°",
-                )
-
-        # Initialize zero_point variables to avoid undefined variable errors later
-        zero_point_value = None
-        zero_point_std = None
-
-        # Validate that we have a header
-        if header_to_process is None:
-            st.error(
-                "No header available for processing. Cannot proceed with photometry."
+        if not summary.get("has_wcs"):
+            st.warning(
+                "No valid WCS was available, so this catalog carries "
+                "instrumental magnitudes only."
             )
-            st.stop()
 
-        # Get the correct pixel scale and FWHM values
-        if (
-            "pixel_size_arcsec" in st.session_state
-            and "mean_fwhm_pixel" in st.session_state
-        ):
-            pixel_size_arcsec = st.session_state["pixel_size_arcsec"]
-            mean_fwhm_pixel = st.session_state["mean_fwhm_pixel"]
+        st.subheader("Analysis Summary")
+        st.dataframe(
+            pd.DataFrame(
+                _summary_rows(summary, analysis_parameters.filter_band),
+                columns=["Metric", "Value"],
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
+
+        final_phot_table = _read_catalog_table(output_dir, base_filename, result_zip)
+        transient_candidates_df = None
+        if summary.get("transients_csv"):
+            transient_candidates_df = _read_transient_table(
+                output_dir, base_filename, result_zip
+            )
+
+        if final_phot_table is None or final_phot_table.empty:
+            st.warning(
+                "The run finished but no catalog file was found in the output "
+                "directory; the archive still contains the log and the WCS FITS."
+            )
         else:
-            pixel_size_arcsec, _ = _require_pixel_scale(header_to_process)
-            seeing = st.session_state.analysis_parameters["seeing"]
-            mean_fwhm_pixel = seeing / pixel_size_arcsec
+            st.session_state["final_phot_table"] = final_phot_table
+            display_table = final_phot_table
 
-        w = None
-        fwhm_estimate = None
-        mask = None
-        phot_table_df = None
-        epsf_table = None
-        catalog_exported = False
-        instrumental_only = False
-        if image_to_process is not None:
+            st.subheader("Final Photometry Catalog")
+            st.dataframe(display_table.head(10), hide_index=True)
+            st.success(f"Catalog includes {len(final_phot_table)} sources.")
+
+            # Cross-match summaries. The Astro-Colibri events and the TNS
+            # objects in the field live in the table attrs, which the exported
+            # CSV cannot carry, so they come back through the result object.
+            st.subheader("Cross-matching with Astronomical Catalogues")
+            # The archived log prefixes every line with "[HH:MM:SS] "; strip it
+            # so the status helpers find the "INFO: ..." lines they report.
+            cross_match_log = [
+                line.split("] ", 1)[1] if line.startswith("[") and "] " in line else line
+                for line in (run_log.splitlines() if run_log else [])
+            ]
             try:
-                with st.spinner(
-                    "Background Extraction, FWHM Computation, Sources Detection and Photometry..."
-                ):
-                    # Extract parameters from session state
-                    threshold_sigma = st.session_state.analysis_parameters[
-                        "threshold_sigma"
-                    ]
-                    fwhm_radius_factor = st.session_state.analysis_parameters.get(
-                        "fwhm_radius_factor", 1.5
-                    )
-                    detection_mask = st.session_state.analysis_parameters[
-                        "detection_mask"
-                    ]
-                    filter_band = st.session_state.analysis_parameters["filter_band"]
-                    filter_max_mag = 21.0
-                    # Last-resort magnitude-error cut (0 disables it).
-                    mag_err_max = st.session_state.analysis_parameters.get(
-                        "mag_err_max", 2.0
-                    )
-
-                    result = detection_and_photometry(
-                        image_to_process,
-                        header_to_process,
-                        mean_fwhm_pixel,
-                        threshold_sigma,
-                        detection_mask,
-                        fwhm_radius_factor,
-                    )
-
-                    if isinstance(result, tuple) and len(result) == 8:
-                        (
-                            phot_table_qtable,
-                            epsf_table,
-                            daofind,
-                            bkg,
-                            w,
-                            bkg_fig,
-                            fwhm_estimate,
-                            mask,
-                        ) = result
-                    else:
-                        st.error(
-                            f"detection_and_photometry returned unexpected result: {type(result)}, length: {len(result) if hasattr(result, '__len__') else 'N/A'}"
-                        )
-                        phot_table_qtable = epsf_table = daofind = bkg = w = bkg_fig = (
-                            None
-                        )
-
-                    if phot_table_qtable is not None:
-                        phot_table_df = phot_table_qtable.to_pandas().copy(deep=True)
-
-                        # Ensure RA/Dec columns are present
-                        if (
-                            "ra" not in phot_table_df.columns
-                            or "dec" not in phot_table_df.columns
-                        ):
-                            st.info(
-                                "RA/Dec columns not found in photometry table, attempting to add them..."
-                            )
-                            if w is not None:
-                                try:
-                                    sky = w.pixel_to_world(
-                                        phot_table_df["xcenter"].to_numpy(),
-                                        phot_table_df["ycenter"].to_numpy(),
-                                    )
-                                    if not isinstance(sky, SkyCoord):
-                                        raise ValueError(
-                                            "Celestial WCS did not return sky coordinates"
-                                        )
-                                    sky = sky.icrs
-                                    phot_table_df["ra"] = sky.ra.degree
-                                    phot_table_df["dec"] = sky.dec.degree
-                                    st.success("Added RA/Dec coordinates from WCS")
-                                except Exception as e:
-                                    st.error(f"Could not add RA/Dec coordinates: {e}")
-                    else:
-                        st.error("No sources detected in the image.")
-                        phot_table_df = None
-
-                if phot_table_df is not None:
-                    if w is None:
-                        matched_table = None
-                        st.info(
-                            "No valid WCS: catalog matching and calibration are skipped. "
-                            "Saving pixel positions and uncalibrated instrumental photometry."
-                        )
-                        instrumental_table = ensure_source_ids(phot_table_df)
-                        if instrumental_table is None:
-                            st.error("Could not prepare instrumental photometry.")
-                            st.stop()
-                        st.session_state["final_phot_table"] = instrumental_table
-                        instrumental_only = True
-                        st.subheader("Instrumental Photometry (no sky coordinates)")
-                        st.dataframe(instrumental_table.head(10))
-                        success_messages, error_messages = save_catalog_files(
-                            instrumental_table,
-                            f"{base_filename}_instrumental_catalog",
-                            output_dir,
-                            instrumental_only=True,
-                        )
-                        for message in success_messages:
-                            st.success(message)
-                        for message in error_messages:
-                            st.error(message)
-                        catalog_exported = bool(success_messages)
-                    else:
-                        with st.spinner(
-                            "Cross-matching with Catalogs for Zero Point..."
-                        ):
-                            matched_table, log_messages = cross_match_with_gaia(
-                                phot_table_qtable,
-                                header_to_process,
-                                pixel_size_arcsec,
-                                mean_fwhm_pixel,
-                                filter_band,
-                                filter_max_mag,
-                                refined_wcs=w,
-                            )
-                            handle_log_messages(log_messages)
-
-                    if matched_table is not None:
-                        if not validate_cross_match_results(
-                            phot_table_df, matched_table, header_to_process
-                        ):
-                            st.info(
-                                "The catalogue cross-match failed its sanity "
-                                "check (clustered matches or a large median "
-                                "separation). Treat the zero point and the "
-                                "calibrated magnitudes with caution."
-                            )
-                        st.subheader("Cross-matched Catalog (first 10 rows)")
-                        st.dataframe(matched_table.head(10))
-                        color_term_result = None
-
-                        with st.spinner("Calculating zero point..."):
-                            zero_point_value, zero_point_std, zp_plot = (
-                                calculate_zero_point(
-                                    phot_table_qtable,
-                                    matched_table,
-                                    filter_band,
-                                    air,
-                                    fwhm_radius_factor,
-                                )
-                            )
-
-                            if zero_point_value is not None:
-                                write_to_log(
-                                    log_buffer,
-                                    f"Zero point: {zero_point_value:.2f} ± {zero_point_std:.2f}",
-                                )
-                                write_to_log(log_buffer, f"Airmass: {air:.2f}")
-
-                                color_term_result = fit_color_term_correction(
-                                    matched_table,
-                                    filter_band=filter_band,
-                                    zero_point=zero_point_value,
-                                    fwhm_radius_factor=fwhm_radius_factor,
-                                )
-                                if color_term_result.get("fitted"):
-                                    st.info(
-                                        "Color term fitted: "
-                                        f"{color_term_result['color_label']} -> "
-                                        f"C={color_term_result['color_term']:.4f}, "
-                                        f"N={color_term_result['n_used']}, "
-                                        f"scatter={color_term_result['scatter']:.4f} mag"
-                                    )
-                                    write_to_log(
-                                        log_buffer,
-                                        "Color term: "
-                                        f"{color_term_result['color_label']} / "
-                                        f"C={color_term_result['color_term']:.4f} / "
-                                        f"N={color_term_result['n_used']}",
-                                    )
-                                    if (
-                                        color_term_result.get("diagnostic_figure")
-                                        is not None
-                                    ):
-                                        st.pyplot(
-                                            color_term_result["diagnostic_figure"]
-                                        )
-                                        plt.close(
-                                            color_term_result["diagnostic_figure"]
-                                        )
-                                elif color_term_result.get("supported"):
-                                    st.info(
-                                        "Color term skipped: "
-                                        f"{color_term_result.get('reason', 'insufficient calibration stars')}"
-                                    )
-                                else:
-                                    st.info(
-                                        "Color term not available for this calibration filter."
-                                    )
-
-                                try:
-                                    if (
-                                        "epsf_photometry_result" in st.session_state
-                                        and epsf_table is not None
-                                    ):
-                                        # Convert tables to pandas DataFrames
-                                        epsf_df = (
-                                            epsf_table.to_pandas()
-                                            if not isinstance(epsf_table, pd.DataFrame)
-                                            else epsf_table
-                                        )
-                                        final_table = phot_table_df.copy()
-
-                                        # Merge keeping all sources
-                                        final_table, log_messages = (
-                                            merge_photometry_catalogs(
-                                                aperture_table=final_table,
-                                                psf_table=epsf_df,
-                                                tolerance_pixels=2.0,
-                                            )
-                                        )
-                                        handle_log_messages(log_messages)
-
-                                        # Add calibrated magnitudes
-                                        final_table = add_calibrated_magnitudes(
-                                            final_table,
-                                            zero_point=zero_point_value,
-                                            airmass=air,
-                                            filter_band=filter_band,
-                                            zero_point_std=zero_point_std,
-                                            systematic_floor=resolve_systematic_floor(),
-                                            mag_err_max=mag_err_max,
-                                        )
-
-                                        # Add metadata
-                                        final_table["zero_point"] = zero_point_value
-                                        final_table["zero_point_std"] = zero_point_std
-                                        final_table["airmass"] = airmass_result
-
-                                        # Clean the table
-                                        final_table, log_messages = (
-                                            clean_photometry_table(
-                                                final_table, require_magnitude=True
-                                            )
-                                        )
-                                        handle_log_messages(log_messages)
-
-                                        display_table = drop_legacy_magnitude_columns(
-                                            final_table.copy(), filter_band
-                                        )
-
-                                        # Save user-facing table to session state
-                                        st.session_state["final_phot_table"] = (
-                                            display_table
-                                        )
-                                        st.success(
-                                            f"Catalog includes {len(final_table)} sources (with PSF photometry)."
-                                        )
-                                    else:
-                                        # No PSF photometry - use aperture photometry only
-                                        st.info(PSF_FALLBACK_MESSAGE)
-                                        final_table = phot_table_df.copy()
-
-                                        # Add calibrated magnitudes
-                                        final_table = add_calibrated_magnitudes(
-                                            final_table,
-                                            zero_point=zero_point_value,
-                                            airmass=air,
-                                            filter_band=filter_band,
-                                            zero_point_std=zero_point_std,
-                                            systematic_floor=resolve_systematic_floor(),
-                                            mag_err_max=mag_err_max,
-                                        )
-
-                                        # Add metadata
-                                        final_table["zero_point"] = zero_point_value
-                                        final_table["zero_point_std"] = zero_point_std
-                                        final_table["airmass"] = airmass_result
-
-                                        # Clean the table
-                                        final_table, log_messages = (
-                                            clean_photometry_table(
-                                                final_table, require_magnitude=True
-                                            )
-                                        )
-                                        handle_log_messages(log_messages)
-
-                                        display_table = drop_legacy_magnitude_columns(
-                                            final_table.copy(), filter_band
-                                        )
-
-                                        # Save user-facing table to session state
-                                        st.session_state["final_phot_table"] = (
-                                            display_table
-                                        )
-                                        st.success(
-                                            f"Catalog includes {len(final_table)} sources (aperture photometry only)."
-                                        )
-
-                                except Exception as e:
-                                    st.error(f"Error merging photometry: {e}")
-                                    import traceback
-
-                                    st.code(traceback.format_exc())
-
-                                st.subheader("Final Photometry Catalog")
-                                st.dataframe(display_table.head(10))
-
-                                st.success(
-                                    f"Catalog includes {len(final_table)} sources."
-                                )
-
-                                st.subheader("Magnitude Distribution (Aperture & PSF)")
-
-                                fig_mag = plot_magnitude_distribution(
-                                    display_table, log_buffer
-                                )
-                                st.pyplot(fig_mag)
-
-                                try:
-                                    base_filename = st.session_state.get(
-                                        "base_filename", "photometry"
-                                    )
-                                    hist_filename = f"{base_filename}_histogram_mag.png"
-                                    hist_filepath = os.path.join(
-                                        output_dir, hist_filename
-                                    )
-                                    fig_mag.savefig(
-                                        hist_filepath,
-                                        dpi=120,
-                                        bbox_inches="tight",
-                                    )
-                                    write_to_log(
-                                        log_buffer,
-                                        f"Saved magnitude histogram plot: {hist_filename}",
-                                    )
-                                except Exception as e:
-                                    st.info(
-                                        f"Could not save magnitude histogram plot: {e}"
-                                    )
-
-                                # Clean up the figure
-                                plt.close(fig_mag)
-
-                                # PSF-minus-aperture offset diagnostic. Both
-                                # methods share the total-flux scale, so the offset
-                                # should be centred on zero; this makes an ePSF
-                                # shape/normalisation problem visible per source.
-                                if any(
-                                    "psf_minus_aperture_mag_" in col
-                                    for col in display_table.columns
-                                ):
-                                    st.subheader("PSF vs Aperture Magnitude Offsets")
-                                    fig_offset = None
-                                    try:
-                                        fig_offset = plot_photometry_offsets(
-                                            display_table, log_buffer
-                                        )
-                                        st.pyplot(fig_offset)
-                                        try:
-                                            _offset_base = st.session_state.get(
-                                                "base_filename", "photometry"
-                                            )
-                                            _offset_dir = output_dir
-                                            offset_filename = f"{_offset_base}_psf_aperture_offset.png"
-                                            offset_filepath = os.path.join(
-                                                _offset_dir, offset_filename
-                                            )
-                                            fig_offset.savefig(
-                                                offset_filepath,
-                                                dpi=120,
-                                                bbox_inches="tight",
-                                            )
-                                            write_to_log(
-                                                log_buffer,
-                                                "Saved PSF/aperture offset plot: "
-                                                f"{offset_filename}",
-                                            )
-                                        except Exception as e:
-                                            st.info(
-                                                "Could not save PSF/aperture "
-                                                f"offset plot: {e}"
-                                            )
-                                    except Exception as e:
-                                        st.info(
-                                            "Could not create PSF/aperture "
-                                            f"offset plot: {e}"
-                                        )
-                                    if fig_offset is not None:
-                                        plt.close(fig_offset)
-
-                                # Calculate search radius for both catalog enhancement and transient finding
-                                try:
-                                    search_radius = (
-                                        max(
-                                            header_to_process["NAXIS1"],
-                                            header_to_process["NAXIS2"],
-                                        )
-                                        * pixel_size_arcsec
-                                        / 2.0
-                                    )
-                                except Exception as e:
-                                    st.info(
-                                        f"Could not calculate search radius from header: {e}"
-                                    )
-                                    # Fallback: assume 1800 arcsec (0.5 degrees) as reasonable default
-                                    search_radius = 1800.0
-
-                                # Keep the photometry-only table so the catalogue can still be
-                                # exported if the cross-match step fails.
-                                photometry_only_table = (
-                                    final_table.copy()
-                                    if final_table is not None
-                                    else None
-                                )
-
-                                if (
-                                    final_table is not None
-                                    and "ra" in final_table.columns
-                                    and "dec" in final_table.columns
-                                ):
-                                    st.subheader(
-                                        "Cross-matching with Astronomical Catalogs"
-                                    )
-                                    # Get colibri API key from session state
-                                    colibri_api_key = st.session_state.get(
-                                        "colibri_api_key", ""
-                                    )
-                                    # Ensure final_table exists
-                                    if final_table is None:
-                                        st.error(
-                                            "Final photometry table is None - cannot perform catalog enhancement"
-                                        )
-                                        final_table = st.session_state.get(
-                                            "final_phot_table"
-                                        )
-
-                                    if final_table is not None and len(final_table) > 0:
-                                        try:
-                                            final_table, log_messages = enhance_catalog(
-                                                colibri_api_key,
-                                                final_table,
-                                                matched_table,
-                                                header_to_process,
-                                                pixel_size_arcsec,
-                                                search_radius_arcsec=search_radius,
-                                            )
-                                            handle_log_messages(log_messages)
-                                            show_astrocolibri_status(
-                                                log_messages,
-                                                final_table,
-                                                events=final_table.attrs.get(
-                                                    "astrocolibri_events"
-                                                ),
-                                            )
-                                            show_tns_status(
-                                                log_messages,
-                                                final_table,
-                                                objects=final_table.attrs.get(
-                                                    "tns_objects"
-                                                ),
-                                            )
-                                        except Exception as e:
-                                            st.error(
-                                                "Cross-match failed. The catalogue will be "
-                                                f"exported without cross-match columns: {e}"
-                                            )
-                                            final_table = photometry_only_table
-                                        final_table = apply_color_term_correction(
-                                            final_table,
-                                            color_term_result,
-                                            filter_band=filter_band,
-                                        )
-                                elif final_table is not None:
-                                    st.info(
-                                        "RA/DEC coordinates not available for catalog cross-matching"
-                                    )
-                                else:
-                                    st.error(
-                                        "Final photometry table is None - cannot perform cross-matching"
-                                    )
-
-                                # Call the new function here
-                                final_table_export = drop_legacy_magnitude_columns(
-                                    final_table.copy(), filter_band
-                                )
-                                final_table_export = ensure_source_ids(
-                                    final_table_export
-                                )
-                                st.session_state["final_phot_table"] = (
-                                    final_table_export
-                                )
-                                success_messages, error_messages = save_catalog_files(
-                                    final_table_export,
-                                    base_filename,
-                                    output_dir,
-                                    filter_band=filter_band,
-                                )
-                                for msg in success_messages:
-                                    st.success(msg)
-                                for msg in error_messages:
-                                    st.error(msg)
-                                catalog_exported = bool(success_messages)
-
-            except Exception as e:
-                st.error(f"Error during zero point calibration: {str(e)}")
-                st.exception(e)
-
-            if (
-                phot_table_df is not None
-                and not phot_table_df.empty
-                and not catalog_exported
-            ):
-                message = (
-                    "Photometric calibration or catalog export failed. "
-                    "Saving uncalibrated instrumental photometry; "
-                    "transient finding requires calibrated magnitudes and will be skipped."
+                show_astrocolibri_status(
+                    cross_match_log,
+                    final_phot_table,
+                    events=result.astrocolibri_events,
                 )
-                st.info(message)
-                write_to_log(log_buffer, message, level="WARNING")
-                instrumental_table = phot_table_df.copy()
-                if epsf_table is not None:
-                    try:
-                        instrumental_table, log_messages = merge_photometry_catalogs(
-                            instrumental_table, epsf_table, tolerance_pixels=2.0
-                        )
-                        handle_log_messages(log_messages)
-                    except Exception as e:  # noqa: BLE001
-                        st.info(
-                            f"Could not merge PSF photometry into the instrumental catalog: {e}"
-                        )
-                        write_to_log(
-                            log_buffer,
-                            f"Instrumental PSF merge failed: {e}",
-                            level="WARNING",
-                        )
-                instrumental_table = ensure_source_ids(instrumental_table)
-                success_messages, error_messages = save_catalog_files(
-                    instrumental_table,
-                    f"{base_filename}_instrumental_catalog",
-                    output_dir,
-                    instrumental_only=True,
-                )
-                for message in success_messages:
-                    st.success(message)
-                for message in error_messages:
-                    st.error(message)
-                if success_messages:
-                    st.session_state["final_phot_table"] = instrumental_table
-                    instrumental_only = True
-                    st.subheader("Instrumental Photometry (uncalibrated)")
-                    st.dataframe(instrumental_table.head(10))
-                else:
-                    st.session_state["final_phot_table"] = None
-
-            # Calculate search radius for catalog enhancement and transient finding
-            # This needs to be outside the try-except block so it's available for transient finder
-            try:
-                search_radius = (
-                    max(
-                        header_to_process["NAXIS1"],
-                        header_to_process["NAXIS2"],
-                    )
-                    * pixel_size_arcsec
-                    / 2.0
+                show_tns_status(
+                    cross_match_log,
+                    final_phot_table,
+                    objects=result.tns_objects,
                 )
             except Exception as e:
-                st.info(
-                    f"Could not calculate search radius: {e}. Using default value."
-                )
-                search_radius = 1800.0  # Default 0.5 degrees in arcseconds
+                st.info(f"Cross-match summary unavailable: {e}")
 
-            ra_center = None
-            dec_center = None
+            # Science frame + reference-survey template for every matched
+            # Astro-Colibri and TNS source. run_analysis already saved these
+            # PNGs into the result archive, so display them from there.
+            _show_archived_match_cutouts(result_zip, base_filename)
 
-            if w is not None:
+            # No calibrated magnitudes means the distribution plots would be
+            # two empty panels; the instrumental catalogue has none.
+            if not summary.get("instrumental_only"):
+                st.subheader("Magnitude Distribution (Aperture & PSF)")
+                fig_mag = plot_magnitude_distribution(display_table, log_buffer)
+                st.pyplot(fig_mag)
                 try:
-                    center = w.pixel_to_world(
-                        (science_data.shape[1] - 1) / 2,
-                        (science_data.shape[0] - 1) / 2,
+                    hist_filename = f"{base_filename}_histogram_mag.png"
+                    hist_path = os.path.join(output_dir, hist_filename)
+                    fig_mag.savefig(hist_path, dpi=120, bbox_inches="tight")
+                    _append_to_archive(result_zip, [hist_path])
+                    write_to_log(
+                        log_buffer,
+                        f"Saved magnitude histogram plot: {hist_filename}",
                     )
-                    if not isinstance(center, SkyCoord):
-                        raise ValueError("Celestial WCS did not return sky coordinates")
-                    center = center.icrs
-                    ra_center, dec_center = (
-                        float(center.ra.degree),
-                        float(center.dec.degree),
-                    )
-                    if not np.isfinite(ra_center) or not np.isfinite(dec_center):
-                        ra_center = dec_center = None
-                        st.info("The WCS image center is not finite.")
                 except Exception as e:
-                    st.info(f"Could not determine the WCS image center: {e}")
+                    st.info(f"Could not save magnitude histogram plot: {e}")
+                plt.close(fig_mag)
 
-            if ra_center is not None and dec_center is not None:
-                # Check if we have a valid final photometry table
-                final_phot_table = st.session_state.get("final_phot_table")
-
-                # Show Astro-Colibri match cutouts (always, independent of transient finder)
-                if final_phot_table is not None and not final_phot_table.empty:
-                    with st.spinner("Generating Astro-Colibri match cutouts..."):
-                        try:
-                            plot_astrocolibri_cutouts(
-                                final_table=final_phot_table,
-                                image=science_data,
-                                header=st.session_state.get(
-                                    "calibrated_header", science_header
-                                ),
-                                output_dir=output_dir,
-                                base_filename=st.session_state.get(
-                                    "base_filename", "photometry"
-                                ),
-                                filter_name=st.session_state.analysis_parameters.get(
-                                    "transient_filter", "r"
-                                ),
-                                dec_center=dec_center,
-                            )
-                        except Exception as e:
-                            st.info(f"Could not generate Astro-Colibri cutouts: {e}")
-
-                transient_candidates_df = None
-
-                # Run Transient Finder if enabled
-                run_transient_finder = st.session_state.analysis_parameters.get(
-                    "run_transient_finder"
-                )
-                if run_transient_finder and instrumental_only:
-                    st.info(
-                        "Transient search skipped: calibrated photometry is unavailable."
+            # PSF-minus-aperture offsets: both methods share the total-flux
+            # scale, so a median away from zero points at an ePSF problem.
+            if any(
+                "psf_minus_aperture_mag_" in col for col in display_table.columns
+            ):
+                st.subheader("PSF vs Aperture Magnitude Offsets")
+                fig_offset = None
+                try:
+                    fig_offset = plot_photometry_offsets(display_table, log_buffer)
+                    st.pyplot(fig_offset)
+                    offset_filename = f"{base_filename}_psf_aperture_offset.png"
+                    offset_path = os.path.join(output_dir, offset_filename)
+                    fig_offset.savefig(offset_path, dpi=120, bbox_inches="tight")
+                    _append_to_archive(result_zip, [offset_path])
+                    write_to_log(
+                        log_buffer,
+                        f"Saved PSF/aperture offset plot: {offset_filename}",
                     )
-                elif run_transient_finder and (
-                    final_phot_table is None or fwhm_estimate is None
-                ):
-                    st.info(
-                        "Transient search skipped: photometry or FWHM is unavailable."
+                except Exception as e:
+                    st.info(f"Could not create PSF/aperture offset plot: {e}")
+                if fig_offset is not None:
+                    plt.close(fig_offset)
+
+            ra_center = summary.get("ra")
+            dec_center = summary.get("dec")
+            # The sky viewers need per-source coordinates; a header RA/DEC with
+            # an instrumental catalog is not enough (the old page checked the
+            # WCS before offering them).
+            has_sky_columns = {"ra", "dec"} <= set(display_table.columns)
+            if (
+                ra_center is not None
+                and dec_center is not None
+                and has_sky_columns
+            ):
+                st.subheader("Aladin Catalog Viewer")
+                try:
+                    display_catalog_in_aladin(
+                        final_table=final_phot_table,
+                        ra_center=ra_center,
+                        dec_center=dec_center,
+                        filter_band=analysis_parameters.filter_band,
+                        transient_table=transient_candidates_df,
+                        id_cols=[
+                            "id",
+                            "simbad_main_id",
+                            "skybot_NAME",
+                            "aavso_Name",
+                            "gaia_source_id",
+                            "astrocolibri_name",
+                            "tns_name",
+                            "qso_name",
+                        ],
                     )
-                elif (
-                    run_transient_finder
-                    and final_phot_table is not None
-                    and fwhm_estimate is not None
-                ):
-                    if (
-                        "science_file_path" in st.session_state
-                        and st.session_state["science_file_path"]
-                    ):
-                        with st.spinner(
-                            "Running Transient Finder ... This may take a moment."
-                        ):
-                            try:
-                                candidates = find_candidates(
-                                    final_phot_table,
-                                    science_data,
-                                    st.session_state["calibrated_header"],
-                                    fwhm_estimate,
-                                    pixel_size_arcsec,
-                                    ra_center,
-                                    dec_center,
-                                    search_radius / 3600,
-                                    mask=mask,
-                                    filter_cat=st.session_state.analysis_parameters.get(
-                                        "filter_band"
-                                    ),
-                                    filter_name=st.session_state.analysis_parameters.get(
-                                        "transient_filter", "r"
-                                    ),
-                                )
-                                if (
-                                    getattr(candidates, "meta", {}).get(
-                                        TRANSIENT_MAGNITUDE_SOURCE_META
-                                    )
-                                    == TRANSIENT_APERTURE_FALLBACK_SOURCE
-                                ):
-                                    # Keep the viewer uncluttered: the short
-                                    # shared warning, not the long transient
-                                    # variant, is shown above Aladin.
-                                    st.info(PSF_FALLBACK_MESSAGE)
-                                if candidates:
-                                    st.subheader("Transient Candidates Found")
-                                    candidates_df = build_transient_table(
-                                        candidates,
-                                        final_phot_table,
-                                        filter_band=st.session_state.analysis_parameters.get(
-                                            "filter_band"
-                                        ),
-                                    )
+                except Exception as e:
+                    st.error(f"Error displaying Aladin viewer: {str(e)}")
+                    st.info(
+                        "Catalog data is available but cannot be displayed in interactive viewer."
+                    )
 
-                                    transient_candidates_df = candidates_df
-
-                                    # Display the DataFrame in Streamlit
-                                    st.dataframe(
-                                        candidates_df, use_container_width=True
-                                    )
-
-                                    # Save the DataFrame to CSV with base_filename
-                                    base_filename = st.session_state.get(
-                                        "base_filename", "transients"
-                                    )
-                                    transients_csv_path = os.path.join(
-                                        output_dir, f"{base_filename}_transients.csv"
-                                    )
-                                    candidates_df.to_csv(
-                                        transients_csv_path, index=False
-                                    )
-                                    st.success("Transient candidates saved")
-                                else:
-                                    st.warning("No transient candidates found.")
-                            except Exception as e:
-                                st.error(f"Error during transient finding: {str(e)}")
-
-                if (
-                    final_phot_table is not None
-                    and not final_phot_table.empty
-                    and len(final_phot_table) > 0
-                ):
-                    st.subheader("Aladin Catalog Viewer")
-
-                    try:
-                        display_catalog_in_aladin(
-                            final_table=final_phot_table,
-                            ra_center=ra_center,
-                            dec_center=dec_center,
-                            filter_band=st.session_state.analysis_parameters.get(
-                                "filter_band"
-                            ),
-                            transient_table=transient_candidates_df,
-                            id_cols=[
-                                "id",
-                                "simbad_main_id",
-                                "skybot_NAME",
-                                "aavso_Name",
-                                "gaia_source_id",
-                                "astrocolibri_name",
-                                "tns_name",
-                                "qso_name",
-                            ],
-                        )
-                    except Exception as e:
-                        st.error(f"Error displaying Aladin viewer: {str(e)}")
-                        st.info(
-                            "Catalog data is available but cannot be displayed in interactive viewer."
-                        )
-
-                st.link_button(
-                    "ESA Sky Viewer",
-                    f"https://sky.esa.int/esasky/?target={ra_center}%20{dec_center}&hips=DSS2+color&fov=1.0&projection=SIN&cooframe=J2000&sci=true&lang=en",
-                    help="Open ESA Sky with the same target coordinates",
-                )
-
-                st.link_button(
-                    "SIMBAD",
-                    f"https://simbad.u-strasbg.fr/simbad/sim-coo?Coord={ra_center}+{dec_center}&Radius=5&Radius.unit=arcmin",
-                    help="Open SIMBAD at CDS Strasbourg for these coordinates",
-                )
-
-                st.link_button(
-                    "XMatch",
-                    f"https://cdsxmatch.u-strasbg.fr/xmatch?request=doQuery&RA={ra_center}&DEC={dec_center}&radius=5",
-                    help="Open CDS XMatch service for these coordinates",
-                )
-
+                # Side by side: three stacked buttons wasted a column of space.
+                sky_cols = st.columns(3)
+                with sky_cols[0]:
+                    st.link_button(
+                        "ESA Sky Viewer",
+                        f"https://sky.esa.int/esasky/?target={ra_center}%20{dec_center}&hips=DSS2+color&fov=1.0&projection=SIN&cooframe=J2000&sci=true&lang=en",
+                        help="Open ESA Sky with the same target coordinates",
+                    )
+                with sky_cols[1]:
+                    st.link_button(
+                        "SIMBAD",
+                        f"https://simbad.u-strasbg.fr/simbad/sim-coo?Coord={ra_center}+{dec_center}&Radius=5&Radius.unit=arcmin",
+                        help="Open SIMBAD at CDS Strasbourg for these coordinates",
+                    )
+                with sky_cols[2]:
+                    st.link_button(
+                        "XMatch",
+                        f"https://cdsxmatch.u-strasbg.fr/xmatch?request=doQuery&RA={ra_center}&DEC={dec_center}&radius=5",
+                        help="Open CDS XMatch service for these coordinates",
+                    )
             else:
                 st.info(
                     "A valid celestial WCS and field center are required for "
                     "transient searches and sky viewers."
                 )
 
+        if analysis_parameters.run_transient_finder:
+            st.subheader("Transient Candidates")
+            if (
+                transient_candidates_df is not None
+                and not transient_candidates_df.empty
+            ):
+                st.info(PSF_FALLBACK_MESSAGE)
+                st.caption(
+                    "Photometry provenance is recorded per source in "
+                    f"`{TRANSIENT_MAGNITUDE_SOURCE_META}`; "
+                    f"`{TRANSIENT_APERTURE_FALLBACK_SOURCE}` marks a source whose "
+                    "PSF fit was unavailable."
+                )
+                st.dataframe(transient_candidates_df, use_container_width=True)
+            else:
+                st.warning("No transient candidates found.")
+
+        # The service created the archive; only the download button, the
+        # temporary-file cleanup and the database row are left to the page.
+        provide_download_buttons(output_dir, archive_path=result_zip)
+        cleanup_temp_files()
+
+        if result.zip_path is not None:
+            st.success(f"Result archive: {result.zip_path.name}")
+            if result.wcs_fits_relpath:
+                try:
+                    record_analysis_result(
+                        username=st.session_state.get("username", "anonymous"),
+                        original_filename=science_file.name,
+                        stored_fits_filename=result.wcs_fits_relpath,
+                        zip_archive_filename=result.zip_path.name,
+                        zip_stored_relpath=str(result.zip_path),
+                        has_wcs=bool(summary.get("has_wcs")),
+                    )
+                except Exception as db_error:
+                    print(f"Warning: Could not record analysis in database: {db_error}")
+
 else:
     # Try connecting to GAIA server once per session.
     if not st.session_state.get("gaia_server_checked", False):
         st.session_state["gaia_server_available"] = try_gaia_server()
         st.session_state["gaia_server_checked"] = True
-
-if "log_buffer" in st.session_state and st.session_state["log_buffer"] is not None:
-    log_buffer = st.session_state["log_buffer"]
-    log_filename = f"{st.session_state['base_filename']}.log"
-    log_filepath = os.path.join(output_dir, log_filename)
-
-    if not st.session_state.get("log_summary_written", False):
-        # Get parameters from session state
-        filter_band = st.session_state.analysis_parameters["filter_band"]
-        filter_max_mag = 21.0
-
-        write_to_log(log_buffer, "Gaia Parameters", level="INFO")
-        write_to_log(log_buffer, f"Gaia Band: {filter_band}")
-        write_to_log(log_buffer, f"Gaia Max Magnitude: {filter_max_mag}")
-
-        write_to_log(log_buffer, "Calibration Options", level="INFO")
-        write_to_log(log_buffer, "Processing completed", level="INFO")
-        st.session_state["log_summary_written"] = True
-
-    # Save the log only if content changed.
-    log_content = log_buffer.getvalue()
-    if st.session_state.get("last_saved_log_content") != log_content:
-        with open(log_filepath, "w", encoding="utf-8") as f:
-            f.write(log_content)
-        st.session_state["last_saved_log_content"] = log_content
-
-if _run_analysis_now and st.session_state.get("final_phot_table") is not None:
-    provide_download_buttons(output_dir)
-    cleanup_temp_files()
-    zip_filename, zip_path = zip_results_on_exit(
-        science_file, output_dir, archive_dir=archive_dir
-    )
-    if zip_filename and zip_path:
-        st.session_state["last_result_zip_path"] = zip_path
-
-    if (
-        zip_filename
-        and zip_path
-        and science_file is not None
-        and st.session_state.get("stored_fits_filename")
-    ):
-        try:
-            record_analysis_result(
-                username=st.session_state.get("username", "anonymous"),
-                original_filename=science_file.name,
-                stored_fits_filename=st.session_state["stored_fits_filename"],
-                zip_archive_filename=zip_filename,
-                zip_stored_relpath=zip_path,
-                has_wcs=st.session_state.get("has_wcs", True),
-            )
-        except Exception as db_error:
-            print(f"Warning: Could not record analysis in database: {db_error}")

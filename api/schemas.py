@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
-from .models import FitsFileStatus
+from .models import FitsFileStatus, JobStatus
 
 
 class Message(BaseModel):
@@ -79,7 +79,13 @@ class FitsFileSummary(BaseModel):
 
 
 class FitsUploadResponse(BaseModel):
-    """Response returned after a successful FITS upload."""
+    """Response returned after a FITS upload.
+
+    ``duplicate`` is true when the same bytes were already stored for this
+    user: the response then describes the existing record and the route answers
+    ``200`` instead of ``201``. A batch uploader can attach to ``id`` either
+    way, which is what makes re-submitting an unchanged file harmless.
+    """
 
     id: int
     original_filename: str
@@ -88,6 +94,7 @@ class FitsUploadResponse(BaseModel):
     size_bytes: int
     status: FitsFileStatus
     upload_completed_at: Optional[datetime]
+    duplicate: bool = False
 
 
 class FitsFileListResponse(BaseModel):
@@ -146,3 +153,144 @@ class ZipArchiveListResponse(BaseModel):
     """List of ZIP archives for the current user."""
 
     archives: List[ZipArchiveSummary] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Batch queue schemas
+# ---------------------------------------------------------------------------
+
+
+class BatchSubmitRequest(BaseModel):
+    """Submit one queued analysis job per FITS id.
+
+    ``parameters`` is the same flat mapping the interactive sidebar keeps in
+    ``st.session_state.analysis_parameters``; the route validates it against
+    :class:`src.analysis_service.AnalysisParameters` before queueing anything.
+    """
+
+    fits_ids: List[int] = Field(min_length=1, max_length=100)
+    parameters: Dict[str, Any] = Field(default_factory=dict)
+    label: Optional[str] = Field(default=None, max_length=255)
+    notify: bool = True
+
+
+class BatchSubmitResponse(BaseModel):
+    """Identifiers created by :class:`BatchSubmitRequest`."""
+
+    batch_id: int
+    job_ids: List[int] = Field(default_factory=list)
+    queued: int
+    queue_position: int
+
+
+class BatchJobSummary(BaseModel):
+    """One image's state inside a batch."""
+
+    id: int
+    batch_id: Optional[int]
+    fits_file_id: int
+    original_filename: str
+    status: JobStatus
+    progress: int
+    current_step: Optional[str]
+    error_message: Optional[str]
+    archive_id: Optional[int]
+    started_at: Optional[datetime]
+    completed_at: Optional[datetime]
+
+
+class BatchSummary(BaseModel):
+    """Batch-level counters used by the monitor table."""
+
+    id: int
+    label: Optional[str]
+    notify_email: bool
+    job_count: int
+    created_at: datetime
+    finished_at: Optional[datetime]
+    notified_at: Optional[datetime]
+    status: str
+    queued: int
+    running: int
+    succeeded: int
+    failed: int
+    cancelled: int
+    progress: int
+
+
+class BatchDetail(BatchSummary):
+    """Batch counters plus one row per image."""
+
+    jobs: List[BatchJobSummary] = Field(default_factory=list)
+
+
+class BatchListResponse(BaseModel):
+    """The caller's batches, newest first."""
+
+    batches: List[BatchSummary] = Field(default_factory=list)
+
+
+class JobEventSummary(BaseModel):
+    """One audit-trail entry."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    event_type: str
+    message: Optional[str]
+    created_at: datetime
+
+
+class JobDetail(BatchJobSummary):
+    """Single job with its parameters and the tail of its events."""
+
+    attempt_count: int
+    parameters: Optional[Dict[str, Any]] = None
+    events: List[JobEventSummary] = Field(default_factory=list)
+
+
+class QueueStats(BaseModel):
+    """Deployment-wide queue depth, without account or filename detail.
+
+    A health check reads this instead of opening the SQLite file: a growing
+    ``queued`` count together with a stale ``last_heartbeat_age_seconds`` means
+    the worker is not draining, and a non-zero
+    ``batches_awaiting_notification`` means a finished batch is still waiting
+    for its closing sweep.
+    """
+
+    queued: int
+    running: int
+    succeeded: int
+    failed: int
+    cancelled: int
+    total_jobs: int
+    oldest_queued_at: Optional[datetime]
+    oldest_queued_age_seconds: Optional[int]
+    last_heartbeat_at: Optional[datetime]
+    last_heartbeat_age_seconds: Optional[int]
+    batches_awaiting_notification: int
+
+
+class BatchCancelResponse(BaseModel):
+    """How many not-yet-started images a batch cancel stopped."""
+
+    batch_id: int
+    cancelled: int
+    status: str
+
+
+class JobCancelResponse(BaseModel):
+    """Outcome of cancelling one queued image."""
+
+    job_id: int
+    cancelled: int
+    status: str
+
+
+class JobRetryResponse(BaseModel):
+    """Outcome of putting a failed or cancelled image back in the queue."""
+
+    job_id: int
+    batch_id: Optional[int]
+    status: str

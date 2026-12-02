@@ -36,9 +36,9 @@ def test_user_storage_is_distinct_and_legacy_files_are_untouched(
 
     assert first == tmp_path / "private_v2" / "user_1"
     assert second == tmp_path / "private_v2" / "user_2"
-    assert archive == first / datetime.now().strftime("%Y") / datetime.now().strftime(
-        "%m"
-    )
+    # One clock reading: two calls could straddle midnight on the 1st.
+    now = datetime.now()
+    assert archive == first / f"{now:%Y}" / f"{now:%m}"
     assert list(first.glob("*.zip")) == []
     assert (legacy / "old.zip").read_bytes() == b"legacy"
 

@@ -10,11 +10,11 @@
 
 ![RAPAS Logo](rapas_logo.png)
 
-![Version](https://img.shields.io/badge/version-1.9.6-blue)
+![Version](https://img.shields.io/badge/version-2.0.0-blue)
 
 A comprehensive astronomical photometry pipeline built with Streamlit, featuring local astrometric plate solving with an optional online fallback, multi-catalog cross-matching, and advanced photometric analysis capabilities.
 
-The project currently targets version 1.9.6. See [changelog.md](changelog.md)
+The project currently targets version 2.0.0. See [changelog.md](changelog.md)
 for the latest release notes and [docs/changelog.rst](docs/changelog.rst) for
 the release history.
 
@@ -58,8 +58,8 @@ the release history.
 
 - **GAIA DR3**: Stellar parameters, proper motions, and photometry
 - **SIMBAD**: Object identifications and classifications
-- **Astro-Colibri**: Transient and variable source alerts (progressive match radius up to 30 arcsec, match status shown in the app, with cutouts showing the source and its magnitude)
-- **TNS (Transient Name Server)**: Public transients (AT/SN/FRB) from the daily staged CSV, matched with a progressive radius up to 30 arcsec (the closest object wins)
+- **Astro-Colibri**: Transient and variable source alerts (progressive match radius up to 30 arcsec, match status shown in the app, with science + template cutouts showing the source and its magnitude; the PNGs are saved in the result archive)
+- **TNS (Transient Name Server)**: Public transients (AT/SN/FRB) from the daily staged CSV, matched with a progressive radius up to 30 arcsec (the closest object wins), with the same science + template cutouts saved in the result archive
 - **SkyBoT**: Solar system object identification
 - **AAVSO VSX**: Variable star catalog
 - **Milliquas**: Quasar and AGN catalog
@@ -80,6 +80,16 @@ the release history.
 - **Parameter configuration**: Adjustable detection and photometry parameters
 - **Progress tracking**: Real-time status updates and logging
 - **Results visualization**: Interactive plots and Aladin Lite v3 sky viewer integration
+
+### 🗂️ Batch Analysis
+
+- **Submit many images at once**: the *Batch Analysis* page (`pages/batch.py`) uploads several FITS files, applies one shared parameter set, and queues them as a batch; a per-user ceiling (`RPP_MAX_QUEUED_JOBS_PER_USER`, default 50) rejects runaway submissions
+- **Background worker**: `scripts/run_worker.py` claims the oldest job, runs the same `run_analysis()` orchestration as the browser, archives the ZIP and removes its scratch directory, so closing the tab cannot stop a job (one worker per database)
+- **Same archive as the browser**: `run_analysis()` writes the Astro-Colibri and TNS science/template cutout PNGs before the ZIP is built, so batch archives contain them too, and returns the `astrocolibri_events` / `tns_objects` cross-match tables on `AnalysisResult` for programmatic callers
+- **One completion email**: optional plain-text summary per batch (images, succeeded, failed, elapsed, one line per failure) through the existing `SMTP_*` settings; an unreachable mail server records a `notify_failed` event and still finishes the batch
+- **Live monitoring**: queue-health row (waiting, running, oldest wait, worker heartbeat), per-batch status and progress table, per-image status and errors, and download buttons for finished archives
+- **Cancel queued work**: stop one waiting image or every image of a batch that has not started; running images finish normally and the batch summary still follows; a failed or cancelled image can be queued again from its batch results
+- **Operational safeguards**: free-space pre-check before claiming, three attempts per job, heartbeat requeue of jobs whose worker died, and `SIGTERM` drain; systemd units and an NSSM recipe live in `deploy/`
 
 ## Installation
 
@@ -188,6 +198,30 @@ Adjust analysis parameters as needed (seeing, detection threshold, border mask,
 filter band, etc.) and click **Start Analysis**. Results and logs will
 be available for download as a ZIP archive.
 
+### 7. Batch Analysis (Optional)
+
+The batch queue needs the FastAPI backend and one worker process; Streamlit only
+submits and monitors.
+
+```bash
+# One worker per database (the backend from step 1 must be running)
+python scripts/run_worker.py            # loop forever
+python scripts/run_worker.py --once     # process at most one job
+
+# Start the frontend and open "Batch Analysis" in the page list
+streamlit run frontend.py
+```
+
+- On a database created before the batch feature, run
+  `python scripts/migrate_batch_jobs.py` first; it writes a timestamped backup.
+- Set `SMTP_SERVER`, `SMTP_PORT`, `SMTP_USER` and `SMTP_PASS_ENCODED` (base64 of
+  the password) to enable the completion email. Without them the checkbox is
+  disabled and the batch still runs to completion.
+- `RPP_DB_PATH`, `RPP_FITS_ROOT` and `RPP_RESULTS_ROOT` must resolve to the same
+  places for the API, the worker and the frontend.
+- Production units, NSSM, health checks and the rationale for a single worker:
+  `deploy/README.md`. Implementation notes: `docs/batch_resume.md`.
+
 ## Backend Modes
 
 The Streamlit frontend supports two backend modes:
@@ -241,6 +275,15 @@ Main API routes currently exposed by `api/main.py` include:
 - `/api/config`
 - `/api/upload/fits`
 - `/api/fits`
+- `/api/batches` (submit, list)
+- `/api/batches/{batch_id}`
+- `/api/batches/{batch_id}/cancel`
+- `/api/jobs/{job_id}`
+- `/api/jobs/{job_id}/cancel`
+- `/api/jobs/{job_id}/retry` (queue a failed or cancelled image again)
+- `/api/archives`
+- `/api/archives/{archive_id}/download`
+- `/api/queue/stats` (queue health: counts, oldest wait, worker heartbeat)
 
 ---
 
@@ -259,9 +302,9 @@ calibration calculations.
 - **Estimated Seeing (FWHM)**: Initial estimate in arcseconds
 - **Detection Threshold**: Source detection sigma threshold
 - **FWHM Radius Factor**: Multiplier applied to the measured FWHM for the user-defined aperture radius (0.5 – 2.0; values 1.1 and 1.3 are reserved for the two fixed apertures)
-- **Pixel scale override (arcsec/pixel)**: Only used when the pixel scale cannot be read from the FITS header (`PIXSCALE`, CD matrix, pixel size + focal length...). `0` means automatic. If the scale is unknown and this field is `0`, the run stops and asks for a value; no default scale is assumed
+- **Pixel scale override (arcsec/pixel)**: Only used when the pixel scale cannot be read from the FITS header (`PIXSCALE`, CD matrix, pixel size + focal length, or the celestial WCS itself, including a `PC` matrix with `CDELT`)... `0` means automatic. If the scale is unknown and this field is `0`, the run stops and asks for a value; no default scale is assumed
 - **Border Mask**: Pixel border exclusion size
-- **Filter Band**: Calibration band. The RAPAS (Gaia) filters are versioned: `RAPAS_G`, `RAPAS_GBP` and `RAPAS_GRP` (a V2 is expected next year); synthetic UBVRI/ugriz bands are also available (maximum calibration magnitude is fixed at 21, the GAIA limit). The FITS `FILTER`/`FLT` value is matched against the same names, so `RAPAS_G`, `RAPAS G` and `RAPASG` select the same band
+- **Filter Band**: Calibration band. The RAPAS (Gaia) filters are versioned: `RAPAS_G`, `RAPAS_GBP` and `RAPAS_GRP` (a V2 is expected next year); the acquisition software's filter-wheel positions `RAPAS A` and `RAPAS C` map to the G and RP bands; synthetic bands are labelled with their system, `R (Johnson-Cousins)` and `r (SDSS)` being different bands (maximum calibration magnitude is fixed at 21, the GAIA limit). The FITS `FILTER`/`FLT` value is matched against the same names, so `RAPAS_G`, `RAPAS G` and `RAPASG` select the same band. Loading an image preselects its header band; the batch page preselects from the uploaded files and offers the same band list. The analysis summary shows the calibration band above the zero point. A batch submitted without `filter_band` calibrates each image in the band its own header names
 - **Astrometry Check**: Toggle to force a plate solve/WCS refinement
 
 If **Astrometry Check** is enabled, the app forces a fresh plate-solving attempt
@@ -308,8 +351,12 @@ and are not included in the ZIP.
   calibration band defines a prefix, magnitudes are exported under the
   filter-prefixed names (for example `rapasg_psf_mag`,
   `rapasg_aperture_mag_1_5`, `rapasg_aperture_mag_err_1_5`); otherwise the legacy
-  unprefixed names are used. Columns absent from a run (for example without an
-  Astro-Colibri key) are simply omitted. The first column `id` is a unique
+  unprefixed names are used. Annotation columns are always present in a
+  cross-matched catalog, even without an Astro-Colibri key or when a service is
+  unreachable: they stay empty instead of being dropped, so repeated runs of the
+  same image export the same columns. The quasar and 10 Parsec columns, `simbad_ids`
+  and `tns_separation_arcsec` stay in the session (Aladin popups, TNS panel,
+  transient finder) and are not written to the files. The first column `id` is a unique
   integer source number and is the same ID shown in the Aladin Lite popups.
   When Astro-Colibri sources are detected, those rows are sorted by
   `astrocolibri_name` and appear at the very top of both files. TNS matches add
@@ -410,6 +457,7 @@ per-user results directory and stay out of the ZIP (see **Output Files** above):
 - **Log File**: Detailed processing log with timestamps
 - **Background Model** (FITS): 2D background and RMS maps, results directory only
 - **PSF Model** (FITS): Empirical PSF (or Gaussian fallback) for the field, results directory only
+- **Cross-match cutouts** (PNG): science + reference-survey template stamps for Astro-Colibri matches (`<base>_astrocolibri_<NN>_<name>.png`) and TNS matches (`<base>_tns_<NN>_<designation>.png`), in interactive and batch archives alike
 - **Plots**: FWHM analysis, magnitude distributions, zero-point calibration
 - **WCS Header** (TXT): Updated astrometric solution
 - **WCS-Solved FITS**: Original image with refined WCS embedded in header (saved to the results directory and `rpp_data/fits/`, not in the ZIP)
@@ -453,6 +501,10 @@ of the normal end-user pipeline:
   tracking tables for the 1.6.0 storage model
 - `scripts/migrate_legacy_db.py`: migrates a legacy SQLite user database into
   the SQLAlchemy-backed schema used by the API backend
+- `scripts/run_worker.py`: batch queue worker; claims jobs, runs the pipeline,
+  archives each result and sends one email per batch
+- `scripts/migrate_batch_jobs.py`: rebuilds the queue tables for the batch
+  schema, with a timestamped database backup by default
 - `scripts/satellite_trail_detector.py`: standalone satellite trail masking tool
   using ASTRiDE; useful for experimentation, but not currently integrated into
   the main Streamlit pipeline

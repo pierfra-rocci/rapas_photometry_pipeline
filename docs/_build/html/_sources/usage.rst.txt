@@ -118,7 +118,22 @@ Useful environment variables:
   view global pipeline logs in Streamlit. The default is no access. Verify IDs
   against the shared database, set this in the Streamlit environment, and
   update it whenever accounts or the database change.
-- SMTP settings are required if you want password recovery emails to work.
+- SMTP settings are required if you want password recovery emails and batch
+  completion notices to work.
+- ``RPP_RESULTS_ROOT`` and ``RPP_FITS_ROOT``: where archives and pristine
+  uploads live; the worker and the API must agree on them.
+- ``RPP_MAX_QUEUED_JOBS_PER_USER``: per-account ceiling on waiting batch images
+  (default 50); ``RPP_MIN_FREE_DISK_BYTES``: free space the worker requires
+  before claiming a job (default 2 GiB); ``RPP_APP_URL``: adds a "Details" link
+  to the batch email.
+
+Batch analysis adds a second long-lived process. The Streamlit page only
+uploads and monitors; ``scripts/run_worker.py`` runs the analyses, archives the
+results and sends one email per batch. Start **one** worker per database, with
+the same ``RPP_DB_PATH``, ``RPP_FITS_ROOT`` and ``RPP_RESULTS_ROOT`` as the API,
+and keep it supervised — see ``deploy/README.md`` for systemd units, an NSSM
+recipe for Windows and health checks. :doc:`batch_analysis` describes the user
+workflow, the queue limits and the email.
 
 New archives and WCS FITS copies are stored under
 ``private_v2/user_<id>/YYYY/MM/`` within their respective storage roots.
@@ -148,7 +163,12 @@ Logging and Troubleshooting
   ``streamlit_frontend.log``; started by hand, they go to the terminal.
 - If email-based features fail, confirm SMTP settings are configured,
   especially ``SMTP_SERVER``, ``SMTP_PORT``, ``SMTP_USER``, and
-  ``SMTP_PASS_ENCODED``.
+  ``SMTP_PASS_ENCODED``. A batch whose mail could not be sent still finishes:
+  look for the ``notify_failed`` job event instead of a stuck batch.
+- If batch jobs stay ``QUEUED``, check that the worker process is running, that
+  it shares ``RPP_DB_PATH`` with the API, and that the results volume is above
+  ``RPP_MIN_FREE_DISK_BYTES`` (the worker logs a single line per minute rather
+  than claiming jobs).
 - For astrometry or plate solving, ensure external dependencies such as
   Astrometry.net indices and ``solve-field`` are installed and available on
   ``PATH``.
@@ -172,5 +192,6 @@ Next Steps
 ----------
 
 - See :doc:`examples` for a minimal Python example.
+- See :doc:`batch_analysis` to queue several images at once.
 - See :doc:`installation` for more details about optional dependencies and
   advanced setup.

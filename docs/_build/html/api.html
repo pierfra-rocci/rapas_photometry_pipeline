@@ -6,14 +6,14 @@
   <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Backend API &mdash; RAPAS Photometry Pipeline (RPP) v1.9.6 Documentation</title>
+  <title>Backend API &mdash; RAPAS Photometry Pipeline (RPP) v2.0.0 Documentation</title>
       <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
       <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=9edc463e" />
 
   
       <script src="_static/jquery.js?v=5d32c60e"></script>
       <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
-      <script src="_static/documentation_options.js?v=ab3a37ff"></script>
+      <script src="_static/documentation_options.js?v=51b770b3"></script>
       <script src="_static/doctools.js?v=fd6eb6e6"></script>
       <script src="_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script src="_static/js/theme.js"></script>
@@ -47,6 +47,7 @@
 <ul class="current">
 <li class="toctree-l1"><a class="reference internal" href="installation.html">Installation Guide</a></li>
 <li class="toctree-l1"><a class="reference internal" href="usage.html">Usage Guide</a></li>
+<li class="toctree-l1"><a class="reference internal" href="batch_analysis.html">Batch Analysis</a></li>
 <li class="toctree-l1"><a class="reference internal" href="user_guide.html">User Guide</a></li>
 <li class="toctree-l1"><a class="reference internal" href="TUTORIAL.html">Step-by-Step Photometry Tutorial</a></li>
 <li class="toctree-l1"><a class="reference internal" href="TUTORIAL_FR.html">Tutoriel pas à pas – Pipeline de Photométrie RAPAS</a></li>
@@ -59,6 +60,7 @@
 <li class="toctree-l3"><a class="reference internal" href="#health-and-authentication">Health and Authentication</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#configuration">Configuration</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#fits-storage">FITS Storage</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#batch-queue-and-archives">Batch Queue and Archives</a></li>
 </ul>
 </li>
 <li class="toctree-l2"><a class="reference internal" href="#behavior-notes">Behavior Notes</a></li>
@@ -144,6 +146,34 @@ isolated storage; older backends must be updated before use.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/api/upload/fits</span></code></p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/api/fits</span></code></p></li>
 </ul>
+</section>
+<section id="batch-queue-and-archives">
+<h3>Batch Queue and Archives<a class="headerlink" href="#batch-queue-and-archives" title="Link to this heading"></a></h3>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/api/batches</span></code> submits one job per FITS id with a shared parameter set
+(<code class="docutils literal notranslate"><span class="pre">201</span></code>; <code class="docutils literal notranslate"><span class="pre">404</span></code> unknown id, <code class="docutils literal notranslate"><span class="pre">400</span></code> colliding base filename, <code class="docutils literal notranslate"><span class="pre">422</span></code>
+invalid parameters, <code class="docutils literal notranslate"><span class="pre">429</span></code> over the per-user queue ceiling)</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/api/batches</span></code> lists the account’s batches with counts and progress</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/api/batches/{batch_id}</span></code> returns the batch with its per-image jobs</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/api/batches/{batch_id}/cancel</span></code> cancels every image of the batch that
+has not started (<code class="docutils literal notranslate"><span class="pre">409</span></code> when none is queued; a <code class="docutils literal notranslate"><span class="pre">RUNNING</span></code> image is kept)</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/api/jobs/{job_id}</span></code> returns one job and its event trail</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/api/jobs/{job_id}/cancel</span></code> cancels one queued image (<code class="docutils literal notranslate"><span class="pre">409</span></code> when it is
+no longer queued)</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/api/jobs/{job_id}/retry</span></code> queues a failed or cancelled image again
+with its stored parameters (<code class="docutils literal notranslate"><span class="pre">409</span></code> for any other state, <code class="docutils literal notranslate"><span class="pre">429</span></code> over the
+per-user queue ceiling); the batch is reopened so its summary is sent once
+the retried image ends</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/api/archives</span></code> lists the account’s result archives</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/api/archives/{archive_id}/download</span></code> streams a finished ZIP</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/api/queue/stats</span></code> reports deployment-wide queue depth: job counts per
+status (including <code class="docutils literal notranslate"><span class="pre">cancelled</span></code>), the oldest queued age, the last worker
+heartbeat age and how many finished batches still await their closing
+notification. Authenticated, but deliberately free of account, filename and
+label detail.</p></li>
+</ul>
+<p>See <a class="reference internal" href="batch_analysis.html"><span class="doc">Batch Analysis</span></a> for the workflow and the worker that drains the
+queue.</p>
 </section>
 </section>
 <section id="behavior-notes">
@@ -231,6 +261,13 @@ related tracking tables.</p>
 <dt><code class="docutils literal notranslate"><span class="pre">api/database.py</span></code></dt><dd><p>Database engine, session creation, and SQLAlchemy base setup.</p>
 </dd>
 <dt><code class="docutils literal notranslate"><span class="pre">api/security.py</span></code></dt><dd><p>Authentication helpers and dependency wiring for protected routes.</p>
+</dd>
+<dt><code class="docutils literal notranslate"><span class="pre">api/time_utils.py</span></code></dt><dd><p>Timestamp helpers shared by the FastAPI and legacy Flask backends. Recovery
+codes are stored in a plain SQLite <code class="docutils literal notranslate"><span class="pre">DATETIME</span></code> column, which cannot hold a
+timezone, so both backends store <strong>naive UTC</strong>: <code class="docutils literal notranslate"><span class="pre">utcnow()</span></code> produces it,
+<code class="docutils literal notranslate"><span class="pre">format_db_timestamp()</span></code> writes the seconds-resolution layout, and
+<code class="docutils literal notranslate"><span class="pre">parse_db_timestamp()</span></code> reads back rows written with or without
+microseconds or an offset.</p>
 </dd>
 <dt><code class="docutils literal notranslate"><span class="pre">backend.py</span></code></dt><dd><p>Legacy Flask backend providing equivalent registration, login, recovery and
 configuration endpoints for compatibility with older deployments. Stores its

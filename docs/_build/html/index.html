@@ -6,14 +6,14 @@
   <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>RAPAS Photometry Pipeline (RPP) &mdash; RAPAS Photometry Pipeline (RPP) v1.9.6 Documentation</title>
+  <title>RAPAS Photometry Pipeline (RPP) &mdash; RAPAS Photometry Pipeline (RPP) v2.0.0 Documentation</title>
       <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
       <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=9edc463e" />
 
   
       <script src="_static/jquery.js?v=5d32c60e"></script>
       <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
-      <script src="_static/documentation_options.js?v=ab3a37ff"></script>
+      <script src="_static/documentation_options.js?v=51b770b3"></script>
       <script src="_static/doctools.js?v=fd6eb6e6"></script>
       <script src="_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script src="_static/js/theme.js"></script>
@@ -46,6 +46,7 @@
 <ul>
 <li class="toctree-l1"><a class="reference internal" href="installation.html">Installation Guide</a></li>
 <li class="toctree-l1"><a class="reference internal" href="usage.html">Usage Guide</a></li>
+<li class="toctree-l1"><a class="reference internal" href="batch_analysis.html">Batch Analysis</a></li>
 <li class="toctree-l1"><a class="reference internal" href="user_guide.html">User Guide</a></li>
 <li class="toctree-l1"><a class="reference internal" href="TUTORIAL.html">Step-by-Step Photometry Tutorial</a></li>
 <li class="toctree-l1"><a class="reference internal" href="TUTORIAL_FR.html">Tutoriel pas à pas – Pipeline de Photométrie RAPAS</a></li>
@@ -85,7 +86,7 @@
              
   <section id="rapas-photometry-pipeline-rpp">
 <h1>RAPAS Photometry Pipeline (RPP)<a class="headerlink" href="#rapas-photometry-pipeline-rpp" title="Link to this heading"></a></h1>
-<p><strong>Version:</strong> 1.9.6</p>
+<p><strong>Version:</strong> 2.0.0</p>
 <p>RAPAS Photometry Pipeline (RPP) is a Streamlit-based astronomical photometry
 application with a FastAPI backend and a legacy compatibility backend. It is
 designed for FITS-based image analysis, photometric calibration, catalog
@@ -104,6 +105,8 @@ or download the generated results.</p>
 <li><p>Optional transient candidate workflow with PanSTARRS or SkyMapper references</p></li>
 <li><p>SQLite-backed user settings, FITS tracking, and result archive tracking</p></li>
 <li><p>ZIP export of catalogs, logs, plots, and generated intermediate products</p></li>
+<li><p>Batch queue processed by a background worker, archived like an interactive
+run, with one completion email per batch</p></li>
 </ul>
 <div class="toctree-wrapper compound">
 <p class="caption" role="heading"><span class="caption-text">Contents:</span></p>
@@ -117,6 +120,7 @@ or download the generated results.</p>
 <li class="toctree-l2"><a class="reference internal" href="installation.html#backend-dependencies">Backend Dependencies</a></li>
 <li class="toctree-l2"><a class="reference internal" href="installation.html#running-the-tests">Running the Tests</a></li>
 <li class="toctree-l2"><a class="reference internal" href="installation.html#environment-variables">Environment Variables</a></li>
+<li class="toctree-l2"><a class="reference internal" href="installation.html#batch-analysis-optional">Batch Analysis (optional)</a></li>
 <li class="toctree-l2"><a class="reference internal" href="installation.html#verification">Verification</a></li>
 <li class="toctree-l2"><a class="reference internal" href="installation.html#support">Support</a></li>
 </ul>
@@ -126,6 +130,19 @@ or download the generated results.</p>
 <li class="toctree-l2"><a class="reference internal" href="usage.html#production-deployment">Production Deployment</a></li>
 <li class="toctree-l2"><a class="reference internal" href="usage.html#logging-and-troubleshooting">Logging and Troubleshooting</a></li>
 <li class="toctree-l2"><a class="reference internal" href="usage.html#next-steps">Next Steps</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="batch_analysis.html">Batch Analysis</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="batch_analysis.html#how-the-queue-works">How the queue works</a></li>
+<li class="toctree-l2"><a class="reference internal" href="batch_analysis.html#submitting-a-batch">Submitting a batch</a></li>
+<li class="toctree-l2"><a class="reference internal" href="batch_analysis.html#monitoring">Monitoring</a></li>
+<li class="toctree-l2"><a class="reference internal" href="batch_analysis.html#cancelling-queued-work">Cancelling queued work</a></li>
+<li class="toctree-l2"><a class="reference internal" href="batch_analysis.html#retrying-a-failed-or-cancelled-image">Retrying a failed or cancelled image</a></li>
+<li class="toctree-l2"><a class="reference internal" href="batch_analysis.html#results-and-storage">Results and storage</a></li>
+<li class="toctree-l2"><a class="reference internal" href="batch_analysis.html#configuration">Configuration</a></li>
+<li class="toctree-l2"><a class="reference internal" href="batch_analysis.html#the-completion-email">The completion email</a></li>
+<li class="toctree-l2"><a class="reference internal" href="batch_analysis.html#upgrading-an-existing-database">Upgrading an existing database</a></li>
+<li class="toctree-l2"><a class="reference internal" href="batch_analysis.html#troubleshooting">Troubleshooting</a></li>
 </ul>
 </li>
 <li class="toctree-l1"><a class="reference internal" href="user_guide.html">User Guide</a><ul>
@@ -177,6 +194,7 @@ or download the generated results.</p>
 <li class="toctree-l2"><a class="reference internal" href="features.html#multi-catalog-cross-matching">Multi-Catalog Cross-Matching</a></li>
 <li class="toctree-l2"><a class="reference internal" href="features.html#transient-detection-beta">Transient Detection (Beta)</a></li>
 <li class="toctree-l2"><a class="reference internal" href="features.html#data-visualization-analysis">Data Visualization &amp; Analysis</a></li>
+<li class="toctree-l2"><a class="reference internal" href="features.html#batch-analysis-queue">Batch Analysis &amp; Queue</a></li>
 <li class="toctree-l2"><a class="reference internal" href="features.html#user-interface-workflow">User Interface &amp; Workflow</a></li>
 <li class="toctree-l2"><a class="reference internal" href="features.html#developer-utilities-and-scripts">Developer Utilities and Scripts</a></li>
 <li class="toctree-l2"><a class="reference internal" href="features.html#output-generation-export">Output Generation &amp; Export</a></li>
@@ -246,6 +264,7 @@ or download the generated results.</p>
 </ul>
 </li>
 <li class="toctree-l1"><a class="reference internal" href="changelog.html">Changelog</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="changelog.html#version-2-0-0">Version 2.0.0</a></li>
 <li class="toctree-l2"><a class="reference internal" href="changelog.html#version-1-9-6">Version 1.9.6</a></li>
 <li class="toctree-l2"><a class="reference internal" href="changelog.html#version-1-9-5">Version 1.9.5</a></li>
 <li class="toctree-l2"><a class="reference internal" href="changelog.html#version-1-9-4">Version 1.9.4</a></li>

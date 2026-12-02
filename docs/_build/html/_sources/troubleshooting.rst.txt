@@ -401,8 +401,10 @@ Catalog Query Issues (SIMBAD, SkyBoT, etc.)
         loose:
         transient positions are not always astrometrically accurate, so check
         it visually in Aladin.
-    *   The step is best-effort: without the catalogue the export simply omits
-        the ``tns_*`` columns and the rest of the run is unaffected.
+    *   The step is best-effort: without the catalogue the ``tns_*`` columns
+        stay empty in the export (they are always present, so a missing
+        catalogue no longer changes the catalog's columns) and the rest of the
+        run is unaffected.
 
 **Cross-match fails entirely**
 
@@ -446,9 +448,10 @@ Database and Migration Issues
 *   **Problem**: The run stops with "Pixel scale could not be determined from
     the FITS header".
 *   **Solution**: The header has no usable ``PIXSCALE``/``SECPIX``, CD matrix, or
-    pixel size + focal length, and the WCS could not provide a scale. Enter the
-    value in the sidebar (**Parameters > Pixel scale override**, arcsec/pixel)
-    and start the analysis again.
+    pixel size + focal length, and the WCS itself could not provide a scale
+    either (the pipeline reads the celestial WCS, including a ``PC`` matrix
+    combined with ``CDELT``). Enter the value in the sidebar (**Parameters >
+    Pixel scale override**, arcsec/pixel) and start the analysis again.
 
 **Login password not taken into account in Firefox**
 

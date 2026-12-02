@@ -295,6 +295,60 @@ class TestPixelScaleOverride:
         assert "pixel_size_arcsec = 1.0" not in src
 
 
+def _load_band_helper():
+    """Exec the header-band helper from app.py on its own."""
+    from src.tools_pipeline import GAIA_BANDS
+
+    funcs = [
+        n
+        for n in _app_tree().body
+        if isinstance(n, ast.FunctionDef) and n.name == "_band_from_header"
+    ]
+    ns: dict = {"GAIA_BANDS": GAIA_BANDS}
+    exec(compile(ast.Module(body=funcs, type_ignores=[]), "app", "exec"), ns)
+    return ns["_band_from_header"]
+
+
+def test_band_from_header_resolves_rapas_filters():
+    """The loaded image's FILTER header preselects the sidebar band."""
+    from astropy.io import fits
+
+    band = _load_band_helper()
+    assert band(fits.Header([("FILTER", "RAPAS A")])) == "phot_g_mean_mag"
+    assert band(fits.Header([("FILTER", "RAPAS C")])) == "phot_rp_mean_mag"
+    assert band(fits.Header([("FILTER", "RAPAS GRP")])) == "phot_rp_mean_mag"
+    assert band(fits.Header([("FILTER", "R")])) == "r_jkc_mag"
+    assert band(None) is None
+
+
+def _load_summary_rows():
+    """Exec the results-table helpers from app.py on their own."""
+    from src.tools_pipeline import GAIA_BANDS
+
+    funcs = [
+        n
+        for n in _app_tree().body
+        if isinstance(n, ast.FunctionDef)
+        and n.name in {"_band_label", "_summary_rows"}
+    ]
+    ns: dict = {"GAIA_BANDS": GAIA_BANDS}
+    exec(compile(ast.Module(body=funcs, type_ignores=[]), "app", "exec"), ns)
+    return ns["_summary_rows"]
+
+
+def test_summary_names_the_calibration_band():
+    """The zero point is shown with the band it was measured in."""
+    rows = _load_summary_rows()({"zero_point": 15.91}, "r_jkc_mag")
+    assert rows[0] == ("Calibration band", "R (Johnson-Cousins)")
+    assert rows.index(("Calibration band", "R (Johnson-Cousins)")) < rows.index(
+        ("Zero point", 15.91)
+    )
+
+    assert _load_summary_rows()({}, "rmag")[0] == ("Calibration band", "r (SDSS)")
+    assert _load_summary_rows()({}, None)[0] == ("Calibration band", "Unknown")
+    assert _load_summary_rows()({}, "not_a_band")[0][1] == "not_a_band"
+
+
 def test_file_uploader_key_rotates_so_reset_works_in_one_press():
     """A constant uploader key lets Reset leave a ghost file behind."""
     uploaders = _streamlit_calls("file_uploader")

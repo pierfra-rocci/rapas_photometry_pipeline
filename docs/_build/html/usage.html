@@ -6,20 +6,20 @@
   <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
 
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Usage Guide &mdash; RAPAS Photometry Pipeline (RPP) v1.9.6 Documentation</title>
+  <title>Usage Guide &mdash; RAPAS Photometry Pipeline (RPP) v2.0.0 Documentation</title>
       <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
       <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=9edc463e" />
 
   
       <script src="_static/jquery.js?v=5d32c60e"></script>
       <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
-      <script src="_static/documentation_options.js?v=ab3a37ff"></script>
+      <script src="_static/documentation_options.js?v=51b770b3"></script>
       <script src="_static/doctools.js?v=fd6eb6e6"></script>
       <script src="_static/sphinx_highlight.js?v=6ffebe34"></script>
     <script src="_static/js/theme.js"></script>
     <link rel="index" title="Index" href="genindex.html" />
     <link rel="search" title="Search" href="search.html" />
-    <link rel="next" title="User Guide" href="user_guide.html" />
+    <link rel="next" title="Batch Analysis" href="batch_analysis.html" />
     <link rel="prev" title="Installation Guide" href="installation.html" /> 
 </head>
 
@@ -53,6 +53,7 @@
 <li class="toctree-l2"><a class="reference internal" href="#next-steps">Next Steps</a></li>
 </ul>
 </li>
+<li class="toctree-l1"><a class="reference internal" href="batch_analysis.html">Batch Analysis</a></li>
 <li class="toctree-l1"><a class="reference internal" href="user_guide.html">User Guide</a></li>
 <li class="toctree-l1"><a class="reference internal" href="TUTORIAL.html">Step-by-Step Photometry Tutorial</a></li>
 <li class="toctree-l1"><a class="reference internal" href="TUTORIAL_FR.html">Tutoriel pas à pas – Pipeline de Photométrie RAPAS</a></li>
@@ -200,8 +201,22 @@ both backends and the frontend.</p></li>
 view global pipeline logs in Streamlit. The default is no access. Verify IDs
 against the shared database, set this in the Streamlit environment, and
 update it whenever accounts or the database change.</p></li>
-<li><p>SMTP settings are required if you want password recovery emails to work.</p></li>
+<li><p>SMTP settings are required if you want password recovery emails and batch
+completion notices to work.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">RPP_RESULTS_ROOT</span></code> and <code class="docutils literal notranslate"><span class="pre">RPP_FITS_ROOT</span></code>: where archives and pristine
+uploads live; the worker and the API must agree on them.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">RPP_MAX_QUEUED_JOBS_PER_USER</span></code>: per-account ceiling on waiting batch images
+(default 50); <code class="docutils literal notranslate"><span class="pre">RPP_MIN_FREE_DISK_BYTES</span></code>: free space the worker requires
+before claiming a job (default 2 GiB); <code class="docutils literal notranslate"><span class="pre">RPP_APP_URL</span></code>: adds a “Details” link
+to the batch email.</p></li>
 </ul>
+<p>Batch analysis adds a second long-lived process. The Streamlit page only
+uploads and monitors; <code class="docutils literal notranslate"><span class="pre">scripts/run_worker.py</span></code> runs the analyses, archives the
+results and sends one email per batch. Start <strong>one</strong> worker per database, with
+the same <code class="docutils literal notranslate"><span class="pre">RPP_DB_PATH</span></code>, <code class="docutils literal notranslate"><span class="pre">RPP_FITS_ROOT</span></code> and <code class="docutils literal notranslate"><span class="pre">RPP_RESULTS_ROOT</span></code> as the API,
+and keep it supervised — see <code class="docutils literal notranslate"><span class="pre">deploy/README.md</span></code> for systemd units, an NSSM
+recipe for Windows and health checks. <a class="reference internal" href="batch_analysis.html"><span class="doc">Batch Analysis</span></a> describes the user
+workflow, the queue limits and the email.</p>
 <p>New archives and WCS FITS copies are stored under
 <code class="docutils literal notranslate"><span class="pre">private_v2/user_&lt;id&gt;/YYYY/MM/</span></code> within their respective storage roots.
 Older username-based files remain untouched and are not shown in the archive
@@ -230,7 +245,12 @@ line. With <code class="docutils literal notranslate"><span class="pre">run_all_
 <code class="docutils literal notranslate"><span class="pre">streamlit_frontend.log</span></code>; started by hand, they go to the terminal.</p></li>
 <li><p>If email-based features fail, confirm SMTP settings are configured,
 especially <code class="docutils literal notranslate"><span class="pre">SMTP_SERVER</span></code>, <code class="docutils literal notranslate"><span class="pre">SMTP_PORT</span></code>, <code class="docutils literal notranslate"><span class="pre">SMTP_USER</span></code>, and
-<code class="docutils literal notranslate"><span class="pre">SMTP_PASS_ENCODED</span></code>.</p></li>
+<code class="docutils literal notranslate"><span class="pre">SMTP_PASS_ENCODED</span></code>. A batch whose mail could not be sent still finishes:
+look for the <code class="docutils literal notranslate"><span class="pre">notify_failed</span></code> job event instead of a stuck batch.</p></li>
+<li><p>If batch jobs stay <code class="docutils literal notranslate"><span class="pre">QUEUED</span></code>, check that the worker process is running, that
+it shares <code class="docutils literal notranslate"><span class="pre">RPP_DB_PATH</span></code> with the API, and that the results volume is above
+<code class="docutils literal notranslate"><span class="pre">RPP_MIN_FREE_DISK_BYTES</span></code> (the worker logs a single line per minute rather
+than claiming jobs).</p></li>
 <li><p>For astrometry or plate solving, ensure external dependencies such as
 Astrometry.net indices and <code class="docutils literal notranslate"><span class="pre">solve-field</span></code> are installed and available on
 <code class="docutils literal notranslate"><span class="pre">PATH</span></code>.</p></li>
@@ -255,6 +275,7 @@ is queried when <code class="docutils literal notranslate"><span class="pre">TNS
 <h2>Next Steps<a class="headerlink" href="#next-steps" title="Link to this heading"></a></h2>
 <ul class="simple">
 <li><p>See <a class="reference internal" href="examples.html"><span class="doc">Examples</span></a> for a minimal Python example.</p></li>
+<li><p>See <a class="reference internal" href="batch_analysis.html"><span class="doc">Batch Analysis</span></a> to queue several images at once.</p></li>
 <li><p>See <a class="reference internal" href="installation.html"><span class="doc">Installation Guide</span></a> for more details about optional dependencies and
 advanced setup.</p></li>
 </ul>
@@ -266,7 +287,7 @@ advanced setup.</p></li>
           </div>
           <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
         <a href="installation.html" class="btn btn-neutral float-left" title="Installation Guide" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
-        <a href="user_guide.html" class="btn btn-neutral float-right" title="User Guide" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+        <a href="batch_analysis.html" class="btn btn-neutral float-right" title="Batch Analysis" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
     </div>
 
   <hr/>

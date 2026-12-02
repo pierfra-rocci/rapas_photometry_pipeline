@@ -61,7 +61,7 @@ Use the sidebar to review or change:
 
 - Estimated seeing, detection threshold, FWHM radius factor, and border mask size
 - **Pixel scale override** (arcsec/pixel), only needed when the FITS header and WCS give no pixel scale; ``0`` means automatic
-- Calibration filter band: ``RAPAS_G``, ``RAPAS_GBP`` or ``RAPAS_GRP`` for the versioned RAPAS (Gaia) filters, or a synthetic UBVRI/ugriz band (the maximum calibration magnitude is fixed at 21, the GAIA catalogue limit). The ``FILTER``/``FLT`` header value is matched against these names
+- Calibration filter band: ``RAPAS_G``, ``RAPAS_GBP`` or ``RAPAS_GRP`` for the versioned RAPAS (Gaia) filters, or a synthetic band labelled with its system, ``U``/``B``/``V``/``R``/``I (Johnson-Cousins)`` or ``u``/``g``/``r``/``i``/``z (SDSS)`` (the maximum calibration magnitude is fixed at 21, the GAIA catalogue limit). ``R (Johnson-Cousins)`` and ``r (SDSS)`` are different bands, not two spellings of one. Loading an image preselects the band named by its ``FILTER``/``FLT`` header (``RAPAS A``/``RAPAS C`` wheel positions, Johnson-Cousins and SDSS names, compact spellings such as ``rsdss``); a different value chosen in the sidebar wins. The ``FILTER``/``FLT`` header value is matched against these names. The analysis summary lists the calibration band directly above the zero point, since the same image has a different zero point in ``R (Johnson-Cousins)`` and in ``r (SDSS)``.
 - **Astrometry check** to force solving or refining the WCS workflow
 - **Transient Candidates** options to enable the transient finder and choose a reference filter
 - Optional Astro-Colibri UID key
@@ -167,7 +167,11 @@ closest detected source, keep the closest object when several claim the same
 source, and warn when an association is found only in the loose tiers
 (15 arcsec and beyond for Astro-Colibri, 20 arcsec and beyond for TNS).
 Astro-Colibri matches are exported as ``astrocolibri_*`` columns and TNS
-matches as ``tns_name``, ``tns_type``, ``tns_ra`` and ``tns_dec``.
+matches as ``tns_name``, ``tns_type``, ``tns_ra`` and ``tns_dec``. Every
+annotation column is created before the services are queried, so it is present
+in the export even when that service is unreachable or returns nothing; the
+columns stay empty instead of disappearing, and repeated runs of the same image
+export the same set of columns.
 The TNS query uses the public catalogue staged daily by the TNS
 (``tns_public_objects.csv.zip``), downloaded with a plain ``GET`` and no API
 key. One copy is shared by every user: the first run of the day downloads it,
@@ -201,6 +205,19 @@ field, then one ``get/object`` call per object found, up to 100);
 ``RPP_TNS_SANDBOX=1`` selects the TNS sandbox.
 The CSV and VOTable outputs carry the same ``tns_name`` and ``tns_type``
 columns whichever source was used.
+
+**Which annotation columns are exported.** The curated export keeps these
+annotation columns, always present and in this order: ``astrocolibri_name``,
+``astrocolibri_type``, ``astrocolibri_classification``, ``astrocolibri_ra``,
+``astrocolibri_dec``, ``tns_name``, ``tns_type``, ``tns_ra``, ``tns_dec``,
+``simbad_main_id``, ``simbad_otype``, ``simbad_B``, ``simbad_V``,
+``skybot_NAME``, ``skybot_OBJECT_TYPE``, ``skybot_MAGV``, ``aavso_Name``,
+``aavso_Type``, ``aavso_Period`` and ``catalog_matches``, followed by the pixel
+positions ``x_center`` and ``y_center``. The other annotation columns stay in
+the session, where they feed the Aladin popups, the TNS status panel and the
+transient finder: ``tns_separation_arcsec``, ``simbad_ids``, ``qso_name``,
+``qso_redshift``, ``qso_Rmag``, ``pc10_name``, ``pc10_type``, ``pc10_Gmag``,
+``pc10_GBPmag`` and ``pc10_GRPmag``. They are not written to the CSV/VOTable.
 
 These services are best-effort integrations. Timeouts, empty responses, or
 temporary network failures are reported in the logs and info notes, and the

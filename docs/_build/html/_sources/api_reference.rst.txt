@@ -141,6 +141,14 @@ Useful Functions
 ``src.pipeline.show_subtracted_image(image_sub)``
    Display the background-subtracted image inside the Streamlit interface.
 
+``src.analysis_service.run_analysis(fits_path, parameters, output_dir, *, user_id, original_filename, ...)``
+   Streamlit-free analysis orchestration shared by the interactive page and the
+   batch worker; it never calls ``st.*``. Returns an ``AnalysisResult`` whose
+   ``astrocolibri_events`` and ``tns_objects`` attributes carry the cross-match
+   tables (``None`` when the service did not run), since the CSV/VOTable export
+   cannot hold DataFrame attributes. The ZIP it writes always includes the
+   Astro-Colibri and TNS science/template cutout PNGs.
+
 ``src.astrometry.solve_with_astrometrynet(file_path)``
    Run local astrometric solving with the configured Astrometry.net/stdpipe
    stack. Local solver attempts share a 180-second wall-clock budget, adjustable
@@ -158,9 +166,12 @@ Useful Functions
 ``src.tns_catalog.cross_match_tns(...)``
    Cross-match the photometry catalog with the public TNS objects in the field.
    The daily staged catalogue is cached and reused, each TNS object is paired
-   with its closest source at 5, 10, 15, 20 then 30 arcsec, and the ``tns_*``
-   columns are only added once the catalogue is available (an unavailable TNS
-   leaves the exported columns untouched). A shared mirror configured through
+   with its closest source at 5, 10, 15, 20 then 30 arcsec. The function itself
+   only adds the ``tns_*`` columns once the catalogue is available; the
+   pipeline calls it through ``enhance_catalog``, which creates every
+   annotation column empty beforehand, so an unavailable TNS leaves those
+   columns in place but empty and the exported files keep the same shape. A
+   shared mirror configured through
    ``RPP_TNS_MIRROR_URL`` is queried first and replaces the catalogue whenever
    it answers.
 

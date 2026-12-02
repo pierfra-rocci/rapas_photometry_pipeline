@@ -148,8 +148,12 @@ def test_supported_extensions_are_stored_under_user_scoped_paths(
     assert stored_path.name.endswith(storage_module.sanitize_filename(filename))
 
 
-def test_duplicate_hash_returns_409_and_cleans_up_second_file(api_client):
-    """A duplicate-content upload should not leave an orphaned file on disk."""
+def test_duplicate_hash_returns_the_existing_record(api_client):
+    """A repeat upload adopts the stored record and leaves no orphaned file.
+
+    Batch submission re-sends files after a reload, so a duplicate is not an
+    error: it is ``200`` with ``duplicate: true`` and the existing id.
+    """
     client, session_factory, storage_root = api_client
     _create_user(session_factory, "alice", "secret")
     fits_bytes = _make_fits_bytes()
@@ -158,8 +162,9 @@ def test_duplicate_hash_returns_409_and_cleans_up_second_file(api_client):
     second = _upload_file(client, "alice", "secret", "second.fits", fits_bytes)
 
     assert first.status_code == 201
-    assert second.status_code == 409
-    assert second.json()["detail"] == "A file with the same hash already exists."
+    assert second.status_code == 200
+    assert second.json()["duplicate"] is True
+    assert second.json()["id"] == first.json()["id"]
 
     with session_factory() as session:
         records = session.query(FitsFile).all()
@@ -231,9 +236,9 @@ def test_identical_content_is_allowed_across_users(api_client):
     assert len(stored_files) == 2
 
 
-def test_same_user_repeated_content_is_still_rejected(api_client):
-    """Per-user de-duplication must keep rejecting a user's own repeat upload."""
-    client, session_factory, _ = api_client
+def test_same_user_repeated_content_reuses_one_record(api_client):
+    """Per-user de-duplication keeps one row and one file for the same bytes."""
+    client, session_factory, storage_root = api_client
     _create_user(session_factory, "alice", "secret")
     fits_bytes = _make_fits_bytes()
 
@@ -241,7 +246,11 @@ def test_same_user_repeated_content_is_still_rejected(api_client):
     second = _upload_file(client, "alice", "secret", "first.fits", fits_bytes)
 
     assert first.status_code == 201
-    assert second.status_code == 409
+    assert second.status_code == 200
+    assert second.json()["duplicate"] is True
+    with session_factory() as session:
+        assert len(session.query(FitsFile).all()) == 1
+    assert len([path for path in storage_root.rglob("*") if path.is_file()]) == 1
 
 
 @pytest.fixture

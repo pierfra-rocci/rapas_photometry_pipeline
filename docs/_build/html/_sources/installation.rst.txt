@@ -112,6 +112,24 @@ the catalogue is fetched; it identifies the deployment to the TNS and defaults
 to ``RPP pipeline``. Neither variable needs an API key: the catalogue is public,
 and TNS credentials are only used by the Search API fallback.
 
+Batch Analysis (optional)
+-------------------------
+
+Queued batch analysis runs outside Streamlit, in ``scripts/run_worker.py``. It
+needs the FastAPI backend plus one worker per database, all pointing at the same
+``RPP_DB_PATH``, ``RPP_FITS_ROOT`` and ``RPP_RESULTS_ROOT``:
+
+.. code-block:: bash
+
+   python scripts/migrate_batch_jobs.py --db-path users.db   # pre-batch databases only
+   python scripts/run_worker.py --once                       # one job, then exit
+   python scripts/run_worker.py                              # supervised loop
+
+The completion email reuses the ``SMTP_*`` variables above; without them the
+batch page disables the checkbox and the jobs still run. ``deploy/README.md``
+carries the systemd units and the Windows (NSSM) equivalent, and
+:doc:`batch_analysis` documents the page, the queue limits and recovery.
+
 Verification
 ------------
 

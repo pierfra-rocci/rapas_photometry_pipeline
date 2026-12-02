@@ -23,6 +23,8 @@ Highlights
 - Optional transient candidate workflow with PanSTARRS or SkyMapper references
 - SQLite-backed user settings, FITS tracking, and result archive tracking
 - ZIP export of catalogs, logs, plots, and generated intermediate products
+- Batch queue processed by a background worker, archived like an interactive
+  run, with one completion email per batch
 
 .. toctree::
    :maxdepth: 2
@@ -30,6 +32,7 @@ Highlights
 
    installation
    usage
+   batch_analysis
    user_guide
    TUTORIAL
    TUTORIAL_FR

@@ -1,0 +1,384 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="./">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Batch Analysis &mdash; RAPAS Photometry Pipeline (RPP) v2.0.0 Documentation</title>
+      <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=9edc463e" />
+
+  
+      <script src="_static/jquery.js?v=5d32c60e"></script>
+      <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="_static/documentation_options.js?v=51b770b3"></script>
+      <script src="_static/doctools.js?v=fd6eb6e6"></script>
+      <script src="_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <script src="_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="User Guide" href="user_guide.html" />
+    <link rel="prev" title="Usage Guide" href="usage.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search"  style="background: #2980b9" >
+
+          
+          
+          <a href="index.html" class="icon icon-home">
+            RAPAS Photometry Pipeline (RPP)
+              <img src="_static/rapas_logo.png" class="logo" alt="Logo"/>
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <p class="caption" role="heading"><span class="caption-text">Contents:</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="installation.html">Installation Guide</a></li>
+<li class="toctree-l1"><a class="reference internal" href="usage.html">Usage Guide</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Batch Analysis</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#how-the-queue-works">How the queue works</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#submitting-a-batch">Submitting a batch</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#monitoring">Monitoring</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#cancelling-queued-work">Cancelling queued work</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#retrying-a-failed-or-cancelled-image">Retrying a failed or cancelled image</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#results-and-storage">Results and storage</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#configuration">Configuration</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#the-completion-email">The completion email</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#upgrading-an-existing-database">Upgrading an existing database</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#troubleshooting">Troubleshooting</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="user_guide.html">User Guide</a></li>
+<li class="toctree-l1"><a class="reference internal" href="TUTORIAL.html">Step-by-Step Photometry Tutorial</a></li>
+<li class="toctree-l1"><a class="reference internal" href="TUTORIAL_FR.html">Tutoriel pas à pas – Pipeline de Photométrie RAPAS</a></li>
+<li class="toctree-l1"><a class="reference internal" href="features.html">Features</a></li>
+<li class="toctree-l1"><a class="reference internal" href="advanced_features.html">Advanced Features</a></li>
+<li class="toctree-l1"><a class="reference internal" href="PHOTOMETRY_FORMULAS.html">Photometry Formulas and Error Calculations</a></li>
+<li class="toctree-l1"><a class="reference internal" href="api.html">Backend API</a></li>
+<li class="toctree-l1"><a class="reference internal" href="api_reference.html">API Reference</a></li>
+<li class="toctree-l1"><a class="reference internal" href="examples.html">Examples</a></li>
+<li class="toctree-l1"><a class="reference internal" href="troubleshooting.html">Troubleshooting</a></li>
+<li class="toctree-l1"><a class="reference internal" href="changelog.html">Changelog</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu"  style="background: #2980b9" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="index.html">RAPAS Photometry Pipeline (RPP)</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">Batch Analysis</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="_sources/batch_analysis.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="batch-analysis">
+<h1>Batch Analysis<a class="headerlink" href="#batch-analysis" title="Link to this heading"></a></h1>
+<p>The <strong>Batch Analysis</strong> page (<code class="docutils literal notranslate"><span class="pre">pages/batch.py</span></code>) queues several FITS images at
+once and lets the browser go. One parameter set applies to the whole batch, a
+background worker processes the images one after another, every image is
+archived like an interactive run, and one email can report the outcome.</p>
+<p>Use it for a night of frames from the same instrument and filter. For a single
+image, or to inspect intermediate plots while the run happens, use the
+interactive page instead: both paths call the same <code class="docutils literal notranslate"><span class="pre">run_analysis()</span></code> from
+<code class="docutils literal notranslate"><span class="pre">src/analysis_service.py</span></code>, so the science is identical.</p>
+<section id="how-the-queue-works">
+<h2>How the queue works<a class="headerlink" href="#how-the-queue-works" title="Link to this heading"></a></h2>
+<ol class="arabic simple">
+<li><p>The page uploads each file through the normal FITS endpoint
+(<code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/api/upload/fits</span></code>), so duplicates and the storage layout behave as
+in the interactive flow.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/api/batches</span></code> validates the parameters, the FITS ids, the filenames
+and the per-user queue ceiling before writing anything, then creates one
+<code class="docutils literal notranslate"><span class="pre">analysis_jobs</span></code> row per image, all sharing the batch’s serialized
+parameters.</p></li>
+<li><p>The worker (<code class="docutils literal notranslate"><span class="pre">scripts/run_worker.py</span></code>) claims the oldest queued job with a
+single <code class="docutils literal notranslate"><span class="pre">BEGIN</span> <span class="pre">IMMEDIATE</span></code> transaction, runs the analysis into a scratch
+directory, moves the ZIP into the user’s monthly archive, records the
+archive rows, and deletes the scratch directory.</p></li>
+<li><p>When the last job of a batch reaches a terminal state the worker closes the
+batch and sends the completion email, once.</p></li>
+</ol>
+<p>Nothing about the run depends on the Streamlit session: closing the tab, losing
+the connection or restarting Streamlit does not affect queued work. Restarting
+the <em>worker</em> is safe too — it finishes the job in flight on <code class="docutils literal notranslate"><span class="pre">SIGTERM</span></code> and
+requeues a job whose heartbeat went stale.</p>
+</section>
+<section id="submitting-a-batch">
+<h2>Submitting a batch<a class="headerlink" href="#submitting-a-batch" title="Link to this heading"></a></h2>
+<p>Prerequisites:</p>
+<ul class="simple">
+<li><p>the FastAPI backend is running (the legacy Flask backend does not serve the
+batch routes);</p></li>
+<li><p>one worker is running against the same database;</p></li>
+<li><p>on a database created before the batch feature, <code class="docutils literal notranslate"><span class="pre">scripts/migrate_batch_jobs.py</span></code>
+has been run (see <a class="reference internal" href="#upgrading-an-existing-database">Upgrading an existing database</a>).</p></li>
+</ul>
+<p>On the page:</p>
+<ol class="arabic simple">
+<li><p>Set the shared parameters in the sidebar. They are the same controls the
+interactive page uses, except the coordinate override, which a batch cannot
+supply per image: <strong>Estimated seeing</strong>, <strong>Detection threshold</strong>, <strong>Aperture
+radius (× FWHM)</strong>, <strong>Edge mask</strong>, <strong>Maximum magnitude error</strong>, <strong>Effective
+gain</strong> (0 = from header), <strong>Reference catalogue band</strong>, <strong>Catalogue magnitude
+limit</strong>, <strong>Astrometry check</strong>, <strong>Enable Transient Finder</strong> and <strong>Pixel scale
+override</strong> (0 = from header).</p></li>
+<li><p>Drop the FITS files on <strong>FITS images</strong> (<code class="docutils literal notranslate"><span class="pre">.fits</span></code>, <code class="docutils literal notranslate"><span class="pre">.fit</span></code>, <code class="docutils literal notranslate"><span class="pre">.fts</span></code>,
+<code class="docutils literal notranslate"><span class="pre">.fits.gz</span></code>, <code class="docutils literal notranslate"><span class="pre">.fz</span></code>). A review table lists each file with its size, FILTER
+and INSTRUME; it is deliberately read-only, because one parameter set applies
+to the whole batch.</p></li>
+<li><p>Optionally give the batch a <strong>label</strong> (for example <code class="docutils literal notranslate"><span class="pre">night</span> <span class="pre">2026-11-27</span></code>); it
+appears in the batch table and in the email.</p></li>
+<li><p>Leave <strong>Email me when the batch finishes</strong> ticked to receive a summary. The
+box is disabled when the API reports that SMTP is not configured.</p></li>
+<li><p>Click <strong>Queue batch analysis</strong>. Files are uploaded one by one with a progress
+bar; if some uploads fail, the rest are still submitted and the failures are
+listed. The confirmation names the batch id and the number of images queued.</p></li>
+</ol>
+<p><strong>Reference catalogue band</strong> offers the same list as the interactive sidebar
+(the versioned RAPAS bands, Johnson-Cousins UBVRI and SDSS ugriz). While the
+files are reviewed the page preselects the band the
+headers name, using the same table as the interactive page: <code class="docutils literal notranslate"><span class="pre">RAPAS</span> <span class="pre">A</span></code> →
+Gaia G, <code class="docutils literal notranslate"><span class="pre">RAPAS</span> <span class="pre">C</span></code> → Gaia RP, <code class="docutils literal notranslate"><span class="pre">R</span></code>/<code class="docutils literal notranslate"><span class="pre">Cousins</span> <span class="pre">R</span></code> → Johnson-Cousins R, and
+<code class="docutils literal notranslate"><span class="pre">r_sdss</span></code>/<code class="docutils literal notranslate"><span class="pre">rsdss</span></code> → SDSS r. A manual choice made afterwards is kept and
+replaces the preselect caption. When the uploaded headers name different
+filters the selection is left alone and a warning points out that one band
+covers the whole batch.</p>
+<p>Johnson-Cousins R and SDSS r are different bands, so the two menu entries are
+labelled with their system rather than with a bare letter.</p>
+<p>Because the band is one setting for the whole batch, the page cannot mix g and
+RP frames in one submission. A client that leaves
+<code class="docutils literal notranslate"><span class="pre">filter_band</span></code> out of <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/api/batches</span></code> gets the band named by each
+image’s own <code class="docutils literal notranslate"><span class="pre">FILTER</span></code> header instead (<code class="docutils literal notranslate"><span class="pre">RAPAS</span> <span class="pre">A</span></code> selects Gaia G, <code class="docutils literal notranslate"><span class="pre">RAPAS</span> <span class="pre">C</span></code>
+selects Gaia RP, <code class="docutils literal notranslate"><span class="pre">RAPAS_G</span></code>/<code class="docutils literal notranslate"><span class="pre">RAPAS_GRP</span></code> likewise, <code class="docutils literal notranslate"><span class="pre">R</span></code> Johnson-Cousins R and
+<code class="docutils literal notranslate"><span class="pre">rsdss</span></code> SDSS r). Unreadable headers, and filters the batch menu cannot
+calibrate, keep the band the client submitted (Gaia G when it sends none). An explicit <code class="docutils literal notranslate"><span class="pre">filter_band</span></code> is stored with every
+image of the batch, as before.</p>
+<p>The per-user ceiling on waiting images is <code class="docutils literal notranslate"><span class="pre">RPP_MAX_QUEUED_JOBS_PER_USER</span></code>
+(default 50). Submitting above it answers <code class="docutils literal notranslate"><span class="pre">429</span></code> and queues nothing; wait for
+the queue to drain or raise the limit deliberately.</p>
+</section>
+<section id="monitoring">
+<h2>Monitoring<a class="headerlink" href="#monitoring" title="Link to this heading"></a></h2>
+<p><strong>Your batches</strong> refreshes every five seconds without rerunning the page:</p>
+<ul class="simple">
+<li><p>a queue-health row (waiting, running, oldest wait, worker heartbeat) from
+<code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/api/queue/stats</span></code> above the table, with a warning when images are
+waiting but the worker has not reported recently;</p></li>
+<li><p>the batch table shows id, label, status, image count, progress, queued /
+running / succeeded / failed / cancelled counts and the submission and finish
+times;</p></li>
+<li><p>every batch has a <strong>Batch N results</strong> expander with one row per image (name,
+status, progress, error message), a <strong>Retry</strong> button for each failed or
+cancelled image and, for each succeeded archive, a <strong>Prepare … ZIP</strong> button
+followed by a <strong>Download ….zip</strong> button.</p></li>
+</ul>
+<p>A failed image keeps its diagnostic trail in <code class="docutils literal notranslate"><span class="pre">job_events</span></code>: the validation
+message, the step it reached, and the tail of its log. <code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/api/jobs/{id}</span></code>
+returns that trail; the archive of a failed image does not exist, so there is
+nothing to download for it.</p>
+</section>
+<section id="cancelling-queued-work">
+<h2>Cancelling queued work<a class="headerlink" href="#cancelling-queued-work" title="Link to this heading"></a></h2>
+<p>Every batch that still has waiting images gets an expander under <strong>Your
+batches</strong>, with two controls:</p>
+<ul class="simple">
+<li><p><strong>Cancel selected image</strong> stops the image chosen in the list;</p></li>
+<li><p><strong>Cancel whole batch</strong> stops every image of that batch that has not started.</p></li>
+</ul>
+<p>Only <code class="docutils literal notranslate"><span class="pre">queued</span></code> images can be cancelled. An image the worker has already claimed
+is <code class="docutils literal notranslate"><span class="pre">running</span></code> and finishes normally: interrupting the pipeline midway would
+leave nothing usable. Cancelled images get a <code class="docutils literal notranslate"><span class="pre">cancelled</span></code> event in their audit
+trail, produce no archive, and are counted in the batch’s <strong>cancelled</strong> column.</p>
+<p>When the last active image of a batch is cancelled the batch is complete, but
+no second email is sent for that: the worker’s next poll closes the batch and
+sends the one summary (with <code class="docutils literal notranslate"><span class="pre">Cancelled:</span> <span class="pre">n</span></code>) if one was requested. That is why
+<code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/api/queue/stats</span></code> can briefly report <code class="docutils literal notranslate"><span class="pre">batches_awaiting_notification</span></code>.</p>
+<p>A running image cannot be stopped from the page at all. If a worker must be
+stopped, <code class="docutils literal notranslate"><span class="pre">systemctl</span> <span class="pre">stop</span> <span class="pre">rpp-worker</span></code> finishes the image in flight first; a
+kill that skips that path leaves the row <code class="docutils literal notranslate"><span class="pre">running</span></code> and the heartbeat requeue
+re-runs it.</p>
+</section>
+<section id="retrying-a-failed-or-cancelled-image">
+<h2>Retrying a failed or cancelled image<a class="headerlink" href="#retrying-a-failed-or-cancelled-image" title="Link to this heading"></a></h2>
+<p>A failed or cancelled image can be queued again without re-uploading it: open
+its batch under <strong>Your batches</strong> and press <strong>Retry …</strong> next to the image. The
+same job row goes back to <code class="docutils literal notranslate"><span class="pre">queued</span></code> with its stored parameters, an empty error
+field and a fresh attempt budget, so the worker picks it up like any other
+queued image. The audit trail keeps the failure that preceded the retry, and
+the batch becomes active again: when the retried image ends, the worker closes
+the batch once more and sends the summary again (with the final counts) if the
+batch asked for email.</p>
+<p>Only <code class="docutils literal notranslate"><span class="pre">failed</span></code> and <code class="docutils literal notranslate"><span class="pre">cancelled</span></code> images can be retried. A <code class="docutils literal notranslate"><span class="pre">queued</span></code> one is
+already waiting, a <code class="docutils literal notranslate"><span class="pre">running</span></code> one belongs to the worker, and a <code class="docutils literal notranslate"><span class="pre">succeeded</span></code>
+one would be a new submission. Retrying counts against
+<code class="docutils literal notranslate"><span class="pre">RPP_MAX_QUEUED_JOBS_PER_USER</span></code> like any other queued image (<code class="docutils literal notranslate"><span class="pre">429</span></code> when the
+queue is full). Nothing is retried automatically.</p>
+</section>
+<section id="results-and-storage">
+<h2>Results and storage<a class="headerlink" href="#results-and-storage" title="Link to this heading"></a></h2>
+<p>Each succeeded image produces its own ZIP, exactly like an interactive run
+(catalogues, VOTable, log, plots, header copy). Cancelled and failed images
+produce none; their audit trail stays in <code class="docutils literal notranslate"><span class="pre">job_events</span></code>. The worker moves it to
+<code class="docutils literal notranslate"><span class="pre">private_v2/user_&lt;id&gt;/YYYY/MM/</span></code> under <code class="docutils literal notranslate"><span class="pre">RPP_RESULTS_ROOT</span></code> and records it in
+<code class="docutils literal notranslate"><span class="pre">zip_archives</span></code> / <code class="docutils literal notranslate"><span class="pre">wcs_fits_files</span></code>, so it also appears in the archive browser.</p>
+</section>
+<section id="configuration">
+<h2>Configuration<a class="headerlink" href="#configuration" title="Link to this heading"></a></h2>
+<p>The API and the worker read the same settings; keep the two service
+environments in sync.</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">RPP_DB_PATH</span></code>: the SQLite file shared with the API and the queue.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">RPP_FITS_ROOT</span></code>: pristine uploads the worker reads.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">RPP_RESULTS_ROOT</span></code>: archives, scratch directories and ZIP rows.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">RPP_MAX_QUEUED_JOBS_PER_USER</span></code> (API): waiting-image ceiling, default 50.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">RPP_MIN_FREE_DISK_BYTES</span></code> (worker): free space required before claiming a
+job, default 2 GiB, <code class="docutils literal notranslate"><span class="pre">0</span></code> disables. With too little space the jobs stay
+<code class="docutils literal notranslate"><span class="pre">QUEUED</span></code> instead of failing one by one.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">RPP_APP_URL</span></code> (worker): adds a “Details” link to the email.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">SMTP_SERVER</span></code>, <code class="docutils literal notranslate"><span class="pre">SMTP_PORT</span></code>, <code class="docutils literal notranslate"><span class="pre">SMTP_USER</span></code> and <code class="docutils literal notranslate"><span class="pre">SMTP_PASS_ENCODED</span></code>:
+completion mail and password recovery; the last one is the base64 password.</p></li>
+</ul>
+<p>Worker flags: <code class="docutils literal notranslate"><span class="pre">--db</span></code>, <code class="docutils literal notranslate"><span class="pre">--once</span></code> (process at most one job), <code class="docutils literal notranslate"><span class="pre">--poll-seconds</span></code>
+(default 5), <code class="docutils literal notranslate"><span class="pre">--job-timeout</span></code> (default 1800, <code class="docutils literal notranslate"><span class="pre">0</span></code> disables) and
+<code class="docutils literal notranslate"><span class="pre">--max-attempts</span></code> (default 3).</p>
+<p>Run <strong>one</strong> worker per database. Claiming itself is safe, but the heartbeat
+requeue assumes a known poll interval, a job’s scratch directory is
+deterministic, and analysis is CPU-bound, so a second process adds contention
+rather than throughput.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>uvicorn<span class="w"> </span>api.main:app<span class="w"> </span>--host<span class="w"> </span><span class="m">127</span>.0.0.1<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+python<span class="w"> </span>scripts/run_worker.py
+streamlit<span class="w"> </span>run<span class="w"> </span>frontend.py
+</pre></div>
+</div>
+<p>A monitoring probe can poll <code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/api/queue/stats</span></code> (authenticated) for the
+job counts per status, the oldest queued age, the last worker heartbeat age and
+the number of finished batches still awaiting their closing sweep. The payload
+is deployment-wide and carries no account, filename or label detail. A growing
+<code class="docutils literal notranslate"><span class="pre">queued</span></code> count with no recent heartbeat means the worker is not draining;
+<code class="docutils literal notranslate"><span class="pre">batches_awaiting_notification</span></code> should return to zero within one poll
+interval.</p>
+<p>For systemd units, an NSSM recipe, environment-file examples and health checks,
+see <code class="docutils literal notranslate"><span class="pre">deploy/README.md</span></code> in the repository; the implementation notes are in
+<code class="docutils literal notranslate"><span class="pre">docs/batch_resume.md</span></code>.</p>
+</section>
+<section id="the-completion-email">
+<h2>The completion email<a class="headerlink" href="#the-completion-email" title="Link to this heading"></a></h2>
+<p>With <code class="docutils literal notranslate"><span class="pre">SMTP_SERVER</span></code>, <code class="docutils literal notranslate"><span class="pre">SMTP_PORT</span></code>, <code class="docutils literal notranslate"><span class="pre">SMTP_USER</span></code> and <code class="docutils literal notranslate"><span class="pre">SMTP_PASS_ENCODED</span></code>
+set, <code class="docutils literal notranslate"><span class="pre">api.notifications.is_configured()</span></code> is true and the checkbox is
+available. The message is plain text and contains:</p>
+<ul class="simple">
+<li><p>the batch id and label, and the number of images;</p></li>
+<li><p>succeeded and failed counts and the elapsed wall-clock time;</p></li>
+<li><p>one line per failed image with its error message;</p></li>
+<li><p>an optional <em>Details</em> link when <code class="docutils literal notranslate"><span class="pre">RPP_APP_URL</span></code> is set.</p></li>
+</ul>
+<p>The send is best effort by design: an unreachable server records a
+<code class="docutils literal notranslate"><span class="pre">notify_failed</span></code> event and the batch still finishes. <code class="docutils literal notranslate"><span class="pre">notified_at</span></code> is set even
+when delivery fails, so a batch is never retried forever for a mail problem —
+check the job events if a message does not arrive.</p>
+</section>
+<section id="upgrading-an-existing-database">
+<h2>Upgrading an existing database<a class="headerlink" href="#upgrading-an-existing-database" title="Link to this heading"></a></h2>
+<p>The batch feature added <code class="docutils literal notranslate"><span class="pre">analysis_batches</span></code>, the batch columns on
+<code class="docutils literal notranslate"><span class="pre">analysis_jobs</span></code> and <code class="docutils literal notranslate"><span class="pre">job_events</span></code>. On a database created by an older release,
+run:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>scripts/migrate_batch_jobs.py<span class="w"> </span>--db-path<span class="w"> </span>users.db
+</pre></div>
+</div>
+<p>The script writes <code class="docutils literal notranslate"><span class="pre">&lt;stem&gt;_backup_&lt;YYYYmmdd_HHMMSS&gt;.db</span></code> next to the database
+before touching it, refuses to rebuild non-empty queue tables without
+<code class="docutils literal notranslate"><span class="pre">--force</span></code>, and is a no-op on an already migrated database. It rebuilds only
+the queue tables; <code class="docutils literal notranslate"><span class="pre">users</span></code>, <code class="docutils literal notranslate"><span class="pre">fits_files</span></code> and <code class="docutils literal notranslate"><span class="pre">zip_archives</span></code> are left
+untouched.</p>
+</section>
+<section id="troubleshooting">
+<h2>Troubleshooting<a class="headerlink" href="#troubleshooting" title="Link to this heading"></a></h2>
+<dl class="simple">
+<dt><strong>Jobs stay</strong> <code class="docutils literal notranslate"><span class="pre">QUEUED</span></code>.</dt><dd><p>No worker is running, the worker and the API point at different
+<code class="docutils literal notranslate"><span class="pre">RPP_DB_PATH</span></code> files, or the results volume is below
+<code class="docutils literal notranslate"><span class="pre">RPP_MIN_FREE_DISK_BYTES</span></code> (the worker logs one line per minute instead of
+claiming). <code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/api/queue/stats</span></code> distinguishes them: a long
+<code class="docutils literal notranslate"><span class="pre">oldest_queued_age_seconds</span></code> with no running job and a stale
+<code class="docutils literal notranslate"><span class="pre">last_heartbeat_age_seconds</span></code> points at a missing worker.</p>
+</dd>
+<dt><strong>The batch never sends email.</strong></dt><dd><p>The checkbox is disabled when SMTP is not configured; if it was submitted
+with the box ticked and no message arrived, look for <code class="docutils literal notranslate"><span class="pre">notified</span></code> or
+<code class="docutils literal notranslate"><span class="pre">notify_failed</span></code> in the job events.</p>
+</dd>
+<dt><strong>``429 Queue limit reached``.</strong></dt><dd><p><code class="docutils literal notranslate"><span class="pre">RPP_MAX_QUEUED_JOBS_PER_USER</span></code> waiting images already exist for the
+account.</p>
+</dd>
+<dt><strong>An image failed.</strong></dt><dd><p>Open its row in the batch expander or <code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/api/jobs/{id}</span></code>; the failure
+message is in <code class="docutils literal notranslate"><span class="pre">error_message</span></code> and the log tail in the events. Common causes
+are an unsolvable field, a corrupt file and a missing index set for
+<code class="docutils literal notranslate"><span class="pre">solve-field</span></code>.</p>
+</dd>
+<dt><strong>The worker restarted mid-job.</strong></dt><dd><p>The job is requeued and re-run; the attempt counter and a <code class="docutils literal notranslate"><span class="pre">requeued</span></code> event
+record it. After <code class="docutils literal notranslate"><span class="pre">--max-attempts</span></code> the job is failed with an explanatory
+message instead of looping.</p>
+</dd>
+<dt><strong>Windows loses the per-job timeout.</strong></dt><dd><p><code class="docutils literal notranslate"><span class="pre">SIGALRM</span></code> does not exist there, so <code class="docutils literal notranslate"><span class="pre">--job-timeout</span></code> is not enforced; a
+hung job is recovered by the heartbeat requeue.</p>
+</dd>
+</dl>
+</section>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="usage.html" class="btn btn-neutral float-left" title="Usage Guide" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="user_guide.html" class="btn btn-neutral float-right" title="User Guide" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2024-2026, Pier-Francesco Rocci.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>
